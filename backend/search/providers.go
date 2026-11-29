@@ -477,6 +477,16 @@ type ProviderSearchStats struct {
 	Err        string `json:"error,omitempty"` // empty on success
 	Note       string `json:"note,omitempty"`  // non-fatal diagnostics (e.g. gf2_empty_upstream)
 	CacheHit   bool   `json:"cacheHit,omitempty"`
+	SiteStats  []ProviderSiteStat `json:"siteStats,omitempty"` // multisite per-site outcomes
+	Skipped    bool   `json:"skipped,omitempty"` // provider intentionally did not run for this request
+}
+
+// ProviderSiteStat is nested status for one site inside an aggregated provider.
+type ProviderSiteStat struct {
+	Provider   string `json:"provider"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+	Results    int    `json:"results"`
+	Err        string `json:"error,omitempty"`
 }
 
 // MultiSearchResult aggregates results from one or more providers.

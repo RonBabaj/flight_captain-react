@@ -27,17 +27,18 @@ This repo includes a [Graphify](https://github.com/safishamsi/graphify) knowledg
 pip install graphifyy                  # package name is graphifyy; CLI is `graphify`
 export PATH="$HOME/.local/bin:$PATH"   # required on many Linux/Cloud Agent images
 graphify cursor install                # writes/refreshes .cursor/rules/graphify.mdc
-graphify hook install                  # optional: rebuild graph after commits
+graphify hook install                  # install git hooks so committed graph stays fresh
 graphify update .                      # AST rebuild (no API cost)
 ```
 
-Cloud Agents install Graphify via `.cursor/environment.json` (`pip install --user graphifyy` + PATH). If `graphify: command not found`, put `$HOME/.local/bin` on `PATH` and reinstall.
+Cloud Agents install Graphify via `.cursor/environment.json` (`pip install --user graphifyy` + PATH) and now run `graphify hook install` during setup as well. If `graphify: command not found`, put `$HOME/.local/bin` on `PATH` and reinstall.
 
 **Day-to-day**
 ```bash
 graphify query "how does flight search work?"
 graphify path "Provider" "handleCreateSession"
 graphify explain "GoogleFlights2Provider"
+graphify hook install                  # once per clone if your git hooks are missing
 graphify update .                      # after code changes
 ```
 

@@ -1235,18 +1235,6 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
     return sortResults(list, sortField, sortOrder);
   }, [results, filters, sortField, sortOrder]);
 
-  const sourceCounts = useMemo(() => {
-    const counts = { googleflights2: 0, kiwi: 0, skyscanner: 0, other: 0 };
-    for (const o of results) {
-      const s = (o.source || '').toLowerCase();
-      if (s === 'googleflights2' || s === 'gf2') counts.googleflights2 += 1;
-      else if (s === 'kiwi') counts.kiwi += 1;
-      else if (s === 'skyscanner') counts.skyscanner += 1;
-      else counts.other += 1;
-    }
-    return counts;
-  }, [results]);
-
   const toggleSort = (field: typeof sortField) => {
     if (field === 'best') {
       searchActions.setSort('best', 'desc');
@@ -1659,7 +1647,6 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
               stats={providerStats}
               loadedCount={results.length}
               totalCount={resultsTotal}
-              sourceCounts={sourceCounts}
             />
           ) : null
         }

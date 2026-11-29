@@ -181,6 +181,15 @@ export interface ProviderSearchStats {
   error?: string;
   note?: string;
   cacheHit?: boolean;
+  siteStats?: ProviderSiteStat[];
+  skipped?: boolean;
+}
+
+export interface ProviderSiteStat {
+  provider: string;
+  durationMs?: number;
+  results: number;
+  error?: string;
 }
 
 export interface SearchSessionResultsResponse {

@@ -347,6 +347,70 @@ func TestOtaScraperProviderSearch(t *testing.T) {
 	}
 }
 
+func TestRegistrySearchAll_multisiteSiteStats(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/search" && r.Method == http.MethodPost {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sites": []map[string]any{
+					{
+						"site": "kiwi",
+						"offers": []map[string]any{{
+							"originCode": "TLV", "destinationCode": "VIE", "price": 180.0, "currency": "USD",
+							"segments": []map[string]any{{
+								"leg": "outbound", "fromCode": "TLV", "toCode": "VIE",
+								"departureTime": "2027-01-07T10:00:00Z", "arrivalTime": "2027-01-07T14:00:00Z",
+								"airlineCode": "FR", "flightNumber": "FR123",
+							}},
+						}},
+					},
+					{
+						"site":       "skyscanner",
+						"offers":     []map[string]any{},
+						"error":      "skyscanner blocked (perimeterx captcha)",
+						"durationMs": 1200,
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer srv.Close()
+
+	p := &OtaScraperProvider{
+		baseURL: srv.URL,
+		sites:   []string{"kiwi", "skyscanner"},
+		client:  srv.Client(),
+		cache:   &otaScraperCache{items: map[string]otaScraperCacheEntry{}},
+	}
+	r := &Registry{providers: []Provider{p}}
+	res := r.SearchAll(context.Background(), SearchRequest{
+		Origin: "TLV", Destination: "VIE", DepartureDate: "2027-01-07", Currency: "USD",
+	})
+	if len(res.Results) != 1 {
+		t.Fatalf("results=%d", len(res.Results))
+	}
+	if len(res.Stats) != 1 {
+		t.Fatalf("stats=%d", len(res.Stats))
+	}
+	got := res.Stats[0]
+	if got.Provider != "multisite" {
+		t.Fatalf("provider=%q", got.Provider)
+	}
+	if len(got.SiteStats) != 2 {
+		t.Fatalf("siteStats=%+v", got.SiteStats)
+	}
+	if got.SiteStats[0].Provider != "kiwi" || got.SiteStats[0].Results != 1 {
+		t.Fatalf("kiwi stats=%+v", got.SiteStats[0])
+	}
+	if got.SiteStats[1].Provider != "skyscanner" || got.SiteStats[1].Err == "" {
+		t.Fatalf("skyscanner stats=%+v", got.SiteStats[1])
+	}
+	if !strings.Contains(got.Note, "kiwi:1") || !strings.Contains(strings.ToLower(got.Note), "skyscanner:0") {
+		t.Fatalf("note=%q", got.Note)
+	}
+}
+
 type stubProvider struct {
 	name    string
 	results []ProviderResult
