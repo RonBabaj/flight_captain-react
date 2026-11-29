@@ -49,6 +49,8 @@ type OtaScraperProvider struct {
 	token   string
 	client  *http.Client
 	cache   *otaScraperCache
+	lastMu  sync.RWMutex
+	lastRun []ProviderSiteStat
 }
 
 type otaScraperCache struct {
@@ -83,43 +85,55 @@ type otaScraperSiteResult struct {
 	DurationMs int64                    `json:"durationMs,omitempty"`
 }
 
-var (
-	lastMultisiteSiteNote string
-	lastMultisiteNoteMu   sync.Mutex
-)
-
-// SetLastMultisiteSiteNote records per-site scraper outcomes for providerStats.Note (ops visibility).
-func SetLastMultisiteSiteNote(note string) {
-	lastMultisiteNoteMu.Lock()
-	lastMultisiteSiteNote = strings.TrimSpace(note)
-	lastMultisiteNoteMu.Unlock()
-}
-
-// LastMultisiteSiteNote returns the note from the most recent multisite scrape in this process.
-func LastMultisiteSiteNote() string {
-	lastMultisiteNoteMu.Lock()
-	defer lastMultisiteNoteMu.Unlock()
-	return lastMultisiteSiteNote
-}
-
-func summarizeMultisiteSites(sites []otaScraperSiteResult) string {
+func summarizeMultisiteSites(sites []ProviderSiteStat) string {
 	var parts []string
 	for _, s := range sites {
-		site := strings.ToLower(strings.TrimSpace(s.Site))
+		site := strings.ToLower(strings.TrimSpace(s.Provider))
 		if site == "" {
 			continue
 		}
-		err := strings.TrimSpace(s.Error)
-		if err == "" && len(s.Offers) == 0 {
+		err := strings.TrimSpace(s.Err)
+		if err == "" && s.Results == 0 {
 			err = "no offers"
 		}
 		if err != "" {
 			parts = append(parts, fmt.Sprintf("%s:0 (%s)", site, truncateStr(err, 80)))
 		} else {
-			parts = append(parts, fmt.Sprintf("%s:%d", site, len(s.Offers)))
+			parts = append(parts, fmt.Sprintf("%s:%d", site, s.Results))
 		}
 	}
 	return strings.Join(parts, "; ")
+}
+
+func siteStatsFromScrapeResults(sites []otaScraperSiteResult) []ProviderSiteStat {
+	out := make([]ProviderSiteStat, 0, len(sites))
+	for _, s := range sites {
+		out = append(out, ProviderSiteStat{
+			Provider:   strings.ToLower(strings.TrimSpace(s.Site)),
+			DurationMs: s.DurationMs,
+			Results:    len(s.Offers),
+			Err:        strings.TrimSpace(s.Error),
+		})
+	}
+	return out
+}
+
+func (p *OtaScraperProvider) setLastSiteStats(stats []ProviderSiteStat) {
+	if p == nil {
+		return
+	}
+	p.lastMu.Lock()
+	p.lastRun = append([]ProviderSiteStat(nil), stats...)
+	p.lastMu.Unlock()
+}
+
+func (p *OtaScraperProvider) LastSiteStats() []ProviderSiteStat {
+	if p == nil {
+		return nil
+	}
+	p.lastMu.RLock()
+	defer p.lastMu.RUnlock()
+	return append([]ProviderSiteStat(nil), p.lastRun...)
 }
 
 type otaScraperSearchResponse struct {
@@ -413,12 +427,12 @@ func (p *OtaScraperProvider) searchSingle(ctx context.Context, req SearchRequest
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("multisite scraper parse: %w", err)
 	}
+	p.setLastSiteStats(siteStatsFromScrapeResults(parsed.Sites))
 	results := flattenOtaScraperResponse(parsed, req)
 	for _, s := range parsed.Sites {
 		log.Printf("[MULTISITE] site=%s offers=%d durationMs=%d err=%s",
 			s.Site, len(s.Offers), s.DurationMs, truncateStr(s.Error, 160))
 	}
-	SetLastMultisiteSiteNote(summarizeMultisiteSites(parsed.Sites))
 	log.Printf("[MULTISITE] cacheHit=false results=%d sites=%d", len(results), len(parsed.Sites))
 	if len(results) == 0 {
 		var errs []string

@@ -273,13 +273,19 @@ func (r *Registry) SearchAllWithProgress(
 			st.Results = len(results)
 			if err != nil {
 				st.Err = err.Error()
+				st.Skipped = errors.Is(err, ErrProviderSkipped)
 				log.Printf("[SEARCH] provider=%s failed durationMs=%d err=%v", p.Name(), st.DurationMs, err)
 			} else {
 				if st.Results == 0 && strings.EqualFold(p.Name(), "googleflights2") {
 					st.Note = "gf2_empty_upstream"
 				}
-				if note := LastMultisiteSiteNote(); note != "" && strings.EqualFold(p.Name(), "multisite") {
-					st.Note = note
+				if strings.EqualFold(p.Name(), "multisite") {
+					if ms, ok := p.(*OtaScraperProvider); ok {
+						st.SiteStats = ms.LastSiteStats()
+						if note := summarizeMultisiteSites(st.SiteStats); note != "" {
+							st.Note = note
+						}
+					}
 				}
 				log.Printf("[SEARCH] provider=%s ok durationMs=%d results=%d", p.Name(), st.DurationMs, st.Results)
 			}
@@ -350,7 +356,7 @@ func (m MultiSearchResult) AllFailed() bool {
 	attempted := 0
 	failed := 0
 	for _, s := range m.Stats {
-		if isSkippedProviderErr(s.Err) {
+		if isSkippedProviderErr(s) {
 			continue
 		}
 		attempted++
@@ -364,8 +370,8 @@ func (m MultiSearchResult) AllFailed() bool {
 	return failed == attempted
 }
 
-func isSkippedProviderErr(errMsg string) bool {
-	return strings.Contains(errMsg, ErrProviderSkipped.Error())
+func isSkippedProviderErr(s ProviderSearchStats) bool {
+	return s.Skipped
 }
 
 // IsTransientFailure reports whether all provider errors look retryable (rate limit, timeout, gateway).
@@ -376,7 +382,7 @@ func (m MultiSearchResult) IsTransientFailure() bool {
 	attempted := 0
 	transient := 0
 	for _, s := range m.Stats {
-		if s.Err == "" || isSkippedProviderErr(s.Err) {
+		if s.Err == "" || isSkippedProviderErr(s) {
 			continue
 		}
 		attempted++
@@ -418,7 +424,7 @@ func (m MultiSearchResult) FailureMessage() string {
 		return "Flight search is temporarily unavailable. Please try again."
 	}
 	for _, s := range m.Stats {
-		if s.Err == "" || isSkippedProviderErr(s.Err) {
+		if s.Err == "" || isSkippedProviderErr(s) {
 			continue
 		}
 		if strings.Contains(s.Err, "no flights found for") {
@@ -432,7 +438,7 @@ func (m MultiSearchResult) FailureMessage() string {
 		}
 	}
 	for _, s := range m.Stats {
-		if s.Err != "" && !isSkippedProviderErr(s.Err) {
+		if s.Err != "" && !isSkippedProviderErr(s) {
 			return SanitizeProviderErrorForUser(s.Err)
 		}
 	}

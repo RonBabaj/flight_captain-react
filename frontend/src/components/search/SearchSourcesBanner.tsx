@@ -3,7 +3,7 @@ import { View, Text, StyleSheet } from 'react-native';
 import { useTheme } from '../../theme/ThemeContext';
 import { useLocale } from '../../context/LocaleContext';
 import { AppIcon } from '../AppIcon';
-import type { ProviderSearchStats } from '../../types';
+import type { ProviderSearchStats, ProviderSiteStat } from '../../types';
 
 /** User-visible slice of backend providerStats.error (ops detail without VPS jargon). */
 function formatProviderError(raw: string): string {
@@ -42,6 +42,24 @@ function labelForProvider(provider: string, t: (key: string) => string): string 
   return provider;
 }
 
+function hasSiteDegradation(siteStats: ProviderSiteStat[] | undefined): boolean {
+  if (!siteStats?.length) return false;
+  const hasSuccess = siteStats.some((s) => (s.results ?? 0) > 0 && !s.error?.trim());
+  const hasFailure = siteStats.some((s) => !!s.error?.trim() || (s.results ?? 0) === 0);
+  return hasSuccess && hasFailure;
+}
+
+function summarizeSiteStats(siteStats: ProviderSiteStat[], t: (key: string) => string): string {
+  return siteStats
+    .map((s) => {
+      const label = labelForProvider(s.provider, t);
+      const err = s.error?.trim();
+      if (err) return `${label}: ${formatProviderError(err)}`;
+      return `${label}: ${s.results}`;
+    })
+    .join(' · ');
+}
+
 type ProviderChip = {
   id: string;
   label: string;
@@ -59,6 +77,14 @@ function providerChips(stats: ProviderSearchStats[], t: (key: string) => string)
         label,
         tone: 'fail',
         line: detail || t('search_source_failed'),
+      };
+    }
+    if (hasSiteDegradation(s.siteStats)) {
+      return {
+        id: s.provider,
+        label,
+        tone: 'warn',
+        line: summarizeSiteStats(s.siteStats!, t),
       };
     }
     if ((s.results ?? 0) > 0) {
@@ -83,8 +109,6 @@ interface SearchSourcesBannerProps {
   stats: ProviderSearchStats[] | null | undefined;
   loadedCount: number;
   totalCount?: number;
-  /** Live breakdown from merged results (skyscanner vs kiwi cards). */
-  sourceCounts?: { googleflights2: number; kiwi: number; skyscanner: number; other: number };
 }
 
 /** Compact provider status on results — warnings in a small card; pagination count stays inline. */
@@ -102,17 +126,19 @@ export function SearchSourcesBanner({
     const gf2 = stats.find((s) => s.provider === 'googleflights2');
     const gf2Only = !!(gf2 && gf2.results > 0 && multisite && multisite.results === 0);
     const otaFailed = !!(multisite?.error && multisite.results === 0);
+    const partialSourceFailure = stats.some((s) => hasSiteDegradation(s.siteStats));
     return {
       chips: providerChips(stats, t),
       gf2Only,
       otaFailed,
+      partialSourceFailure,
     };
   }, [stats, t]);
 
   if (!meta) return null;
 
   const hasProviderErrors = stats?.some((s) => Boolean(s.error?.trim())) ?? false;
-  const showWarning = (meta.gf2Only && meta.otaFailed) || hasProviderErrors;
+  const showWarning = (meta.gf2Only && meta.otaFailed) || hasProviderErrors || meta.partialSourceFailure;
   const showPaginationHint =
     !showWarning && totalCount != null && totalCount > loadedCount && loadedCount > 0;
 
@@ -166,10 +192,15 @@ export function SearchSourcesBanner({
       <View style={styles.chipRow} accessibilityRole="text">
         {meta.chips.map((chip) => {
           const borderColor =
-            chip.tone === 'fail' ? theme.warning : chip.tone === 'ok' ? theme.cardBorder : theme.cardBorder;
+            chip.tone === 'fail' || chip.tone === 'warn' ? theme.warning : theme.cardBorder;
           const bg =
-            chip.tone === 'fail' ? theme.warningBg : chip.tone === 'ok' ? theme.controlBg : theme.screenBg;
-          const lineColor = chip.tone === 'fail' ? theme.warning : theme.textMuted;
+            chip.tone === 'fail'
+              ? theme.warningBg
+              : chip.tone === 'ok'
+                ? theme.controlBg
+                : theme.screenBg;
+          const lineColor =
+            chip.tone === 'fail' || chip.tone === 'warn' ? theme.warning : theme.textMuted;
           return (
             <View
               key={chip.id}
