@@ -674,7 +674,7 @@ func (p *GoogleFlights2Provider) doSearchOne(ctx context.Context, req SearchRequ
 	if err != nil || len(res) > 0 {
 		return res, err
 	}
-	for _, cc := range gf2CountryCodeFallbacks(primary) {
+	for _, cc := range gf2CountryCodeFallbacks(primary, originIATA, destIATA) {
 		log.Printf("[GF2] empty market=%s; retrying country_code=%s route=%s→%s", primary, cc, originIATA, destIATA)
 		alt, altErr := p.doSearchOneMarket(ctx, req, originIATA, destIATA, cc)
 		if altErr != nil {

@@ -28,13 +28,13 @@ func TestGf2LanguageCodeForRequest_hebrewUsesEnUS(t *testing.T) {
 }
 
 func TestGf2CountryCodeFallbacks(t *testing.T) {
-	got := gf2CountryCodeFallbacks("IL")
-	if len(got) != 2 || got[0] != "US" || got[1] != "DE" {
-		t.Fatalf("IL fallbacks=%v want [US DE]", got)
+	got := gf2CountryCodeFallbacks("IL", "TLV", "VIE")
+	if len(got) < 2 || got[0] != "AT" || got[1] != "US" {
+		t.Fatalf("TLV→VIE IL fallbacks=%v want AT then US…", got)
 	}
-	got = gf2CountryCodeFallbacks("US")
-	if len(got) != 2 || got[0] != "DE" || got[1] != "FR" {
-		t.Fatalf("US fallbacks=%v want [DE FR]", got)
+	got = gf2CountryCodeFallbacks("US", "VIE", "TLV")
+	if len(got) < 1 || got[0] != "AT" {
+		t.Fatalf("VIE→TLV US fallbacks=%v want AT first (origin market)", got)
 	}
 	for _, cc := range got {
 		if cc == "US" {
@@ -104,8 +104,8 @@ func TestDoSearchOne_marketFallbackOnEmptyIL(t *testing.T) {
 	if len(got) != 1 || got[0].Price.Amount != 144 {
 		t.Fatalf("expected US-market result, got %+v", got)
 	}
-	if len(markets) < 2 || markets[0] != "IL" || markets[1] != "US" {
-		t.Fatalf("expected IL then US market probes, got %v", markets)
+	if len(markets) < 2 || markets[0] != "IL" || markets[1] != "AT" {
+		t.Fatalf("expected IL then dest-market AT probes, got %v", markets)
 	}
 }
 
