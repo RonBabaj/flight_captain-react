@@ -3,7 +3,8 @@ package search
 import "strings"
 
 // gf2CountryCodeForRequest picks GF2 market country for pricing/availability (RapidAPI).
-// TLV and Hebrew locale should use IL — US-only market often returns empty for Israel-origin routes.
+// Prefer IL for Israel-origin / Hebrew locale so local inventory is tried first; some routes
+// still return empty under IL while US/DE/FR succeed — see gf2CountryCodeFallbacks.
 func gf2CountryCodeForRequest(req SearchRequest) string {
 	loc := strings.ToUpper(strings.TrimSpace(req.Locale))
 	switch {
@@ -26,6 +27,27 @@ func gf2CountryCodeForRequest(req SearchRequest) string {
 		return "IL"
 	}
 	return "US"
+}
+
+// gf2CountryCodeFallbacks returns alternate RapidAPI country_code values to try when the
+// primary market returns Success with zero itineraries. Cap is small to protect rate limits.
+// Observed 2026-11-30: TLV→VIE empty under IL/AT/GB but populated under US/DE/FR.
+func gf2CountryCodeFallbacks(primary string) []string {
+	primary = strings.ToUpper(strings.TrimSpace(primary))
+	prefer := []string{"US", "DE", "FR"}
+	out := make([]string, 0, 2)
+	seen := map[string]bool{primary: true}
+	for _, cc := range prefer {
+		if seen[cc] {
+			continue
+		}
+		seen[cc] = true
+		out = append(out, cc)
+		if len(out) >= 2 {
+			break
+		}
+	}
+	return out
 }
 
 func gf2LanguageCodeForRequest(req SearchRequest) string {
