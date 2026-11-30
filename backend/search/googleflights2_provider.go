@@ -299,7 +299,16 @@ func (p *GoogleFlights2Provider) Search(ctx context.Context, req SearchRequest) 
 			results, err = p.searchRoundTrip(ctx, req)
 		} else {
 			results, err = p.doSearchWithRetry(ctx, req)
-			if err == nil && len(results) > 0 {
+			if err == nil && len(results) == 0 {
+				// RapidAPI often returns Success with empty itineraries when return_date is set
+				// (even when one-ways for the same dates are populated). Decompose to OW+OW.
+				log.Printf("[GF2_RT] native RT empty; falling back to decomposed RT route=%s→%s", req.Origin, req.Destination)
+				if alt, altErr := p.searchRoundTrip(ctx, req); altErr == nil && len(alt) > 0 {
+					results = filterCompleteClassicRoundTrip(alt)
+				} else if altErr != nil {
+					log.Printf("[GF2_RT] decomposed RT fallback failed: %v", altErr)
+				}
+			} else if err == nil && len(results) > 0 {
 				if !GF2SkipRoundTripEnrich() {
 					p.enrichNativeRoundTripReturnLegs(ctx, req, results)
 				}
@@ -457,8 +466,8 @@ func legSearchRetryable(err error, res []ProviderResult, attempt, maxAttempts in
 	if err != nil {
 		return isTransientGF2SearchErr(err)
 	}
-	// Empty GF2 payload on first attempts is often transient (rate limit / upstream blip).
-	return len(res) == 0
+	// Empty after market fallback is usually a real inventory gap. Allow one empty retry only.
+	return attempt == 0 && len(res) == 0
 }
 
 func (p *GoogleFlights2Provider) searchLegCachedWithRetry(ctx context.Context, req SearchRequest) ([]ProviderResult, error) {
@@ -660,6 +669,33 @@ func (p *GoogleFlights2Provider) doSearch(ctx context.Context, req SearchRequest
 }
 
 func (p *GoogleFlights2Provider) doSearchOne(ctx context.Context, req SearchRequest, originIATA, destIATA string) ([]ProviderResult, error) {
+	primary := gf2CountryCodeForRequest(req)
+	res, err := p.doSearchOneMarket(ctx, req, originIATA, destIATA, primary)
+	if err != nil || len(res) > 0 {
+		return res, err
+	}
+	for _, cc := range gf2CountryCodeFallbacks(primary, originIATA, destIATA) {
+		log.Printf("[GF2] empty market=%s; retrying country_code=%s route=%s→%s", primary, cc, originIATA, destIATA)
+		alt, altErr := p.doSearchOneMarket(ctx, req, originIATA, destIATA, cc)
+		if altErr != nil {
+			if isTransientGF2SearchErr(altErr) {
+				err = altErr
+				continue
+			}
+			// Non-transient market errors still allow trying the next fallback.
+			err = altErr
+			continue
+		}
+		if len(alt) > 0 {
+			return alt, nil
+		}
+		res = alt
+		err = nil
+	}
+	return res, err
+}
+
+func (p *GoogleFlights2Provider) doSearchOneMarket(ctx context.Context, req SearchRequest, originIATA, destIATA, countryCode string) ([]ProviderResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, gf2Timeout)
 	defer cancel()
 
@@ -690,6 +726,10 @@ func (p *GoogleFlights2Provider) doSearchOne(ctx context.Context, req SearchRequ
 	if adults < 1 {
 		adults = 1
 	}
+	cc := strings.ToUpper(strings.TrimSpace(countryCode))
+	if cc == "" {
+		cc = gf2CountryCodeForRequest(req)
+	}
 
 	params := url.Values{}
 	params.Set("departure_id", originIATA)
@@ -709,7 +749,7 @@ func (p *GoogleFlights2Provider) doSearchOne(ctx context.Context, req SearchRequ
 	params.Set("show_hidden", "1")
 	params.Set("currency", currency)
 	params.Set("language_code", gf2LanguageCodeForRequest(req))
-	params.Set("country_code", gf2CountryCodeForRequest(req))
+	params.Set("country_code", cc)
 
 	base := "https://" + p.host
 	if p.path != "" && p.path != "/" {
@@ -732,16 +772,16 @@ func (p *GoogleFlights2Provider) doSearchOne(ctx context.Context, req SearchRequ
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if diag := gf2RapidAPIDiag(resp.Header); diag != "" {
-		log.Printf("[GF2_RAPIDAPI] route=%s→%s %s", originIATA, destIATA, diag)
+		log.Printf("[GF2_RAPIDAPI] route=%s→%s market=%s %s", originIATA, destIATA, cc, diag)
 	}
 
 	if upErr := gf2ErrorFromHTTPBody(resp.StatusCode, body); upErr != nil {
-		log.Printf("[GF2_ERROR] status=%d route=%s→%s err=%v body=%s", resp.StatusCode, originIATA, destIATA, upErr, truncateGF2(string(body), 300))
+		log.Printf("[GF2_ERROR] status=%d route=%s→%s market=%s err=%v body=%s", resp.StatusCode, originIATA, destIATA, cc, upErr, truncateGF2(string(body), 300))
 		return nil, upErr
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("[GF2_ERROR] status=%d route=%s→%s body=%s", resp.StatusCode, originIATA, destIATA, truncateGF2(string(body), 300))
+		log.Printf("[GF2_ERROR] status=%d route=%s→%s market=%s body=%s", resp.StatusCode, originIATA, destIATA, cc, truncateGF2(string(body), 300))
 		return nil, fmt.Errorf("GF2 status %d", resp.StatusCode)
 	}
 
