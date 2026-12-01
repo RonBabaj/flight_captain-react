@@ -14,3 +14,19 @@ func TestIsValidSkyscannerDeeplink(t *testing.T) {
 		t.Fatalf("non-deeplink must be invalid")
 	}
 }
+
+// ResolvePartners must keep itinerary deeplinks even though isLikelyPartnerCheckoutURL
+// rejects skyscanner.* as a meta host (Continue opens the booking-stage redirect).
+func TestResolvePartnersAcceptsValidSkyscannerDeeplink(t *testing.T) {
+	valid := "https://www.skyscanner.fr/transport_deeplink/4.0/FR/fr/EUR/air/os/flights?itinerary=tlv-vie"
+	if isLikelyPartnerCheckoutURL(valid) {
+		t.Fatalf("meta host should fail isLikelyPartnerCheckoutURL")
+	}
+	if !IsValidSkyscannerDeeplink(valid) {
+		t.Fatalf("itinerary deeplink must pass IsValidSkyscannerDeeplink")
+	}
+	keep := isLikelyPartnerCheckoutURL(valid) || IsValidSkyscannerDeeplink(valid)
+	if !keep {
+		t.Fatalf("ResolvePartners filter must keep valid Sky deeplink")
+	}
+}

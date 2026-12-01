@@ -89,9 +89,20 @@ async function closePoisonedTabs(context, site) {
   }
 }
 
+function isHealthySkyResultsUrl(url) {
+  const u = String(url || '');
+  if (!u || /captcha-v2|px-cloud|sttc\/px/i.test(u)) return false;
+  if (!SITE_HOST.skyscanner.test(u)) return false;
+  return /\/transport\/(vols|flights)\//i.test(u);
+}
+
 /** Prefer an already-open OTA tab (human-warmed) over a fresh tab that often hits bot walls. */
-async function pickReusablePage(context, site) {
-  if (site === 'skyscanner' && skyFreshTab()) {
+async function pickReusablePage(context, site, opts = {}) {
+  // Booking resolve MUST reuse a warmed Sky tab — SCRAPER_SKY_FRESH_TAB=1 is for
+  // scrape PX recovery only. A fresh resolve tab lands on captcha-v2 and returns
+  // partners=0 (Continue then falls through to a non-bookable airline form).
+  const forceFresh = site === 'skyscanner' && skyFreshTab() && !opts.preferReuse;
+  if (forceFresh) {
     return null;
   }
   if (site) {
@@ -99,7 +110,6 @@ async function pickReusablePage(context, site) {
   }
   const pat = SITE_HOST[site];
   if (!pat || !context) return null;
-  let blankFallback = null;
   for (const p of context.pages()) {
     let url = '';
     try {
@@ -108,15 +118,12 @@ async function pickReusablePage(context, site) {
       continue;
     }
     if (/captcha-v2|px-cloud|sttc\/px/i.test(url)) continue;
-    if (!url || /^about:blank$/i.test(url)) {
-      if (!blankFallback) blankFallback = p;
-      continue;
-    }
+    // about:blank is not a warmed listing — never treat it as reuse for resolve.
+    if (!url || /^about:blank$/i.test(url)) continue;
     if (!pat.test(url)) continue;
     if (await pageLooksBlocked(p)) continue;
     return p;
   }
-  if (blankFallback) return blankFallback;
   return null;
 }
 
@@ -186,7 +193,9 @@ async function withPageViaCdp(cdpUrl, config, fn, _proxyUrl, options = {}) {
     if (site) {
       await closePoisonedTabs(context, site);
     }
-    let page = site ? await pickReusablePage(context, site) : null;
+    let page = site
+      ? await pickReusablePage(context, site, { preferReuse: !!options.preferReuse })
+      : null;
     const reuse = !!page;
     if (!page) {
       page = await context.newPage();
@@ -198,11 +207,21 @@ async function withPageViaCdp(cdpUrl, config, fn, _proxyUrl, options = {}) {
         pageLooksBlocked,
         engine: 'chrome-cdp',
         cdpUrl,
+        reusedTab: reuse,
       });
       return out;
     } finally {
       await closePageIfPoisoned(page);
-      if (!reuse) {
+      let pageUrl = '';
+      try {
+        pageUrl = page.url();
+      } catch {
+        pageUrl = '';
+      }
+      // Keep a healthy Sky results tab open so resolve-partners can preferReuse it.
+      // SCRAPER_SKY_FRESH_TAB closes every scrape tab otherwise → resolve hits PX → partners=0.
+      const keepSkyListing = site === 'skyscanner' && isHealthySkyResultsUrl(pageUrl);
+      if (!reuse && !keepSkyListing && !options.keepOpen) {
         try {
           await page.close();
         } catch {
@@ -259,7 +278,9 @@ async function withCdpBrowser(config, fn) {
       if (site) {
         await closePoisonedTabs(context, site);
       }
-      let page = site ? await pickReusablePage(context, site) : null;
+      let page = site
+        ? await pickReusablePage(context, site, { preferReuse: !!opts.preferReuse })
+        : null;
       let reuse = !!page;
       if (!page) {
         page = await context.newPage();
@@ -271,10 +292,18 @@ async function withCdpBrowser(config, fn) {
           pageLooksBlocked,
           engine: 'chrome-cdp',
           cdpUrl,
+          reusedTab: reuse,
         });
       } finally {
         await closePageIfPoisoned(page);
-        if (!reuse) {
+        let pageUrl = '';
+        try {
+          pageUrl = page.url();
+        } catch {
+          pageUrl = '';
+        }
+        const keepSkyListing = site === 'skyscanner' && isHealthySkyResultsUrl(pageUrl);
+        if (!reuse && !keepSkyListing && !opts.keepOpen) {
           await page.close().catch(() => {});
         }
         if (site) {
