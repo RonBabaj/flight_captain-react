@@ -122,10 +122,44 @@ function parseDepArrHm(text) {
 
 /**
  * Outbound (+ optional return) clock pairs from card text.
- * Round-trip Skyscanner/Kiwi cards usually list 4 times: out dep/arr, ret dep/arr.
+ * Prefer FR/EN "outbound / return" a11y sections when present — connecting outbound
+ * can list 4+ clocks before return, so a flat first-four scrape mis-labels inbound.
  */
 function parseRoundTripHm(text) {
-  const matches = parseAllHm(text);
+  const raw = String(text || '').replace(/\u00a0/g, ' ');
+  const aller =
+    raw.match(/vol aller[\s\S]*?(?=vol retour|$)/i)?.[0] ||
+    raw.match(/\boutbound[\s\S]*?(?=\breturn\b|$)/i)?.[0] ||
+    '';
+  const retour =
+    raw.match(/vol retour[\s\S]*/i)?.[0] ||
+    raw.match(/\breturn\b[\s\S]*/i)?.[0] ||
+    '';
+  if (aller && retour) {
+    const outM = parseAllHm(aller);
+    const inM = parseAllHm(retour);
+    if (outM.length >= 2 && inM.length >= 2) {
+      return {
+        outbound: { depHm: outM[0], arrHm: outM[1] },
+        inbound: { depHm: inM[0], arrHm: inM[1] },
+      };
+    }
+  }
+  // French a11y often: "Départ … à HH:MM … Arrivée à HH:MM" twice (aller then retour).
+  const depArrPairs = [
+    ...raw.matchAll(
+      /d[eé]part[^.\n]{0,80}?\b([01]?\d|2[0-3]):([0-5]\d)\b[\s\S]{0,120}?arriv[eée][^.\n]{0,40}?\b([01]?\d|2[0-3]):([0-5]\d)\b/gi,
+    ),
+  ];
+  if (depArrPairs.length >= 2) {
+    const o = depArrPairs[0];
+    const i = depArrPairs[1];
+    return {
+      outbound: { depHm: `${o[1]}:${o[2]}`, arrHm: `${o[3]}:${o[4]}` },
+      inbound: { depHm: `${i[1]}:${i[2]}`, arrHm: `${i[3]}:${i[4]}` },
+    };
+  }
+  const matches = parseAllHm(raw);
   if (matches.length < 2) return null;
   const out = { outbound: { depHm: matches[0], arrHm: matches[1] } };
   if (matches.length >= 4) {
