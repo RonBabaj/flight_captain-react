@@ -374,7 +374,7 @@ async function withPage(config, fn, options = {}) {
 }
 
 function isTransientScrapeError(msg) {
-  return /Target page|has been closed|Timeout|net::|ECONNREFUSED|ECONNRESET|socket hang up|cdp|browser has been/i.test(
+  return /Target page|has been closed|Timeout|net::|ECONNREFUSED|ECONNRESET|socket hang up|cdp|browser has been|Execution context was destroyed|most likely because of a navigation/i.test(
     String(msg || ''),
   );
 }
@@ -391,8 +391,14 @@ async function runWithRetries(config, label, runner) {
   for (let i = 0; i < attempts; i++) {
     try {
       const result = await runner(i);
+      // Search scrapes return `offers`; booking resolve returns `partners`.
+      // Preserve whichever the runner succeeded with — dropping partners left
+      // Sky Book with cheapestOta=null and only a broken airline prefill.
+      if (result?.partners?.length) {
+        return { partners: result.partners, offers: result.offers || [], error: undefined };
+      }
       if (result?.offers?.length) {
-        return { offers: result.offers, error: undefined };
+        return { offers: result.offers, partners: result.partners || [], error: undefined };
       }
       if (result?.error) lastError = result.error;
       const pxRetry =
@@ -413,7 +419,7 @@ async function runWithRetries(config, label, runner) {
       }
     }
   }
-  return { offers: [], error: lastError };
+  return { offers: [], partners: [], error: lastError };
 }
 
 async function warmHomepage(page, url, config) {

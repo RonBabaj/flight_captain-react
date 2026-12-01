@@ -238,8 +238,11 @@ func TestRunBookingMatch_skyscannerAustrianDoesNotUseBrokenDeeplink(t *testing.T
 		if strings.Contains(low, "deeplink/partner") || strings.Contains(low, "/at/en/booking?") {
 			t.Fatalf("airline direct must not use dead Austrian paths: %q", resp.AirlineDirect.URL)
 		}
-		if strings.Contains(low, "austrian.com") && !strings.Contains(low, "search-flights") {
-			t.Fatalf("airline direct Austrian URL must be search-flights prefill: %q", resp.AirlineDirect.URL)
+		if strings.Contains(low, "austrian.com") && !strings.Contains(low, "flightbooking") {
+			t.Fatalf("airline direct Austrian URL must be flightbooking prefill: %q", resp.AirlineDirect.URL)
+		}
+		if strings.Contains(low, "search-flights") {
+			t.Fatalf("airline direct must not use dead search-flights path: %q", resp.AirlineDirect.URL)
 		}
 	}
 }

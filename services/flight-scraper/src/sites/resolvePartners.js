@@ -193,64 +193,89 @@ async function extractPartnersFromDom(page, quotePrice) {
 }
 
 async function clickMatchingSkyscannerCard(page, want) {
-  const match = await page.evaluate((w) => {
-    const cards = [
-      ...document.querySelectorAll(
-        '[data-testid="ticket"], [data-testid="itinerary-card"], [class*="FlightsTicket"]',
-      ),
-    ];
-    const hmRe = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
-    const parsePrice = (text) => {
-      const t = String(text || '').replace(/\u00a0/g, ' ').trim();
-      const m =
-        t.match(/(\d[\d\s.,]*)\s*€/) ||
-        t.match(/€\s*(\d[\d\s.,]*)/) ||
-        t.match(/\$\s*(\d[\d\s.,]*)/) ||
-        t.match(/(\d[\d.,]+)/);
-      if (!m) return 0;
-      const num = parseFloat((m[1] || '').replace(/\s/g, '').replace(',', '.'));
-      return num > 15 && num < 50000 ? num : 0;
-    };
-    let bestIdx = -1;
-    let bestScore = -1;
-    cards.forEach((card, idx) => {
-      const text = card.innerText || card.textContent || '';
-      const priceEl =
-        card.querySelector('[data-testid="price"]') ||
-        card.querySelector('[data-testid="price-main-container"]') ||
-        card.querySelector('[class*="Price"]');
-      const price = parsePrice(priceEl?.textContent || '') || parsePrice(text);
-      if (!price) return;
-      let score = 0;
-      if (w.price > 0 && Math.abs(price - w.price) <= 3) score += 10;
-      else if (w.price > 0 && Math.abs(price - w.price) <= 15) score += 3;
-      else return;
-      const times = text.match(hmRe) || [];
-      if (w.outDep && times.some((t) => t === w.outDep || t.replace(/^0/, '') === w.outDep.replace(/^0/, ''))) {
-        score += 5;
-      }
-      if (w.inDep && times.some((t) => t === w.inDep || t.replace(/^0/, '') === w.inDep.replace(/^0/, ''))) {
-        score += 5;
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = idx;
-      }
-    });
-    if (bestIdx < 0) return null;
-    cards[bestIdx].setAttribute('data-flyfix-resolve-target', '1');
-    return { idx: bestIdx, score: bestScore };
-  }, want);
+  let match = null;
+  try {
+    match = await page.evaluate((w) => {
+      const cards = [
+        ...document.querySelectorAll(
+          '[data-testid="ticket"], [data-testid="itinerary-card"], [class*="FlightsTicket"]',
+        ),
+      ];
+      const hmRe = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
+      const parsePrice = (text) => {
+        const t = String(text || '').replace(/\u00a0/g, ' ').trim();
+        const m =
+          t.match(/(\d[\d\s.,]*)\s*€/) ||
+          t.match(/€\s*(\d[\d\s.,]*)/) ||
+          t.match(/\$\s*(\d[\d\s.,]*)/) ||
+          t.match(/(\d[\d.,]+)/);
+        if (!m) return 0;
+        const num = parseFloat((m[1] || '').replace(/\s/g, '').replace(',', '.'));
+        return num > 15 && num < 50000 ? num : 0;
+      };
+      let bestIdx = -1;
+      let bestScore = -1;
+      let fallbackIdx = -1;
+      let fallbackScore = -1;
+      cards.forEach((card, idx) => {
+        const text = card.innerText || card.textContent || '';
+        const priceEl =
+          card.querySelector('[data-testid="price"]') ||
+          card.querySelector('[data-testid="price-main-container"]') ||
+          card.querySelector('[class*="Price"]');
+        const price = parsePrice(priceEl?.textContent || '') || parsePrice(text);
+        if (!price) return;
+        let score = 0;
+        let priceMatched = false;
+        if (w.price > 0 && Math.abs(price - w.price) <= 3) {
+          score += 10;
+          priceMatched = true;
+        } else if (w.price > 0 && Math.abs(price - w.price) <= 15) {
+          score += 3;
+          priceMatched = true;
+        } else if (w.price > 0) {
+          // USD quote vs EUR listing (or mild FX drift): keep as weak fallback.
+          const ratio = price / w.price;
+          if (ratio > 0.55 && ratio < 1.45) score += 1;
+        } else {
+          score += 1;
+        }
+        const times = text.match(hmRe) || [];
+        if (w.outDep && times.some((t) => t === w.outDep || t.replace(/^0/, '') === w.outDep.replace(/^0/, ''))) {
+          score += 5;
+        }
+        if (w.inDep && times.some((t) => t === w.inDep || t.replace(/^0/, '') === w.inDep.replace(/^0/, ''))) {
+          score += 5;
+        }
+        if (score > bestScore && (priceMatched || score >= 6)) {
+          bestScore = score;
+          bestIdx = idx;
+        }
+        if (score > fallbackScore) {
+          fallbackScore = score;
+          fallbackIdx = idx;
+        }
+      });
+      const pick = bestIdx >= 0 ? bestIdx : fallbackIdx;
+      if (pick < 0) return null;
+      cards[pick].setAttribute('data-flyfix-resolve-target', '1');
+      return { idx: pick, score: bestIdx >= 0 ? bestScore : fallbackScore };
+    }, want);
+  } catch {
+    return false;
+  }
 
   if (!match) return false;
   const target = page.locator('[data-flyfix-resolve-target="1"]').first();
   try {
     await target.scrollIntoViewIfNeeded({ timeout: 3000 });
     await target.click({ timeout: 5000 });
+    await page.waitForTimeout(1200);
     return true;
   } catch {
     try {
       await target.click({ timeout: 5000, force: true });
+      await page.waitForTimeout(1200);
       return true;
     } catch {
       return false;
@@ -302,9 +327,18 @@ async function resolveSkyscannerPartners(req, config) {
         await preferUsCulture(page);
       }
       const partnerMap = collectPartnerMap();
+      const deeplinkSeen = new Set();
       const onReq = (request) => {
         try {
-          addPartner(partnerMap, request.url(), want.price);
+          const u = request.url();
+          addPartner(partnerMap, u, want.price);
+          // Meta redirectors are not checkout — stash for peek after the panel opens.
+          if (
+            (/\/transport_deeplink\//i.test(u) || /\/deeplink\//i.test(u) || /redirect/i.test(u)) &&
+            /skyscanner\./i.test(u)
+          ) {
+            deeplinkSeen.add(u.split('#')[0]);
+          }
         } catch {
           /* ignore */
         }
@@ -347,9 +381,31 @@ async function resolveSkyscannerPartners(req, config) {
         page.off('request', onReq);
         return [];
       }
-      await waitForBookingPanel(page);
+      try {
+        await waitForBookingPanel(page);
+      } catch {
+        /* panel may open after a soft navigation */
+      }
+      // Card click sometimes navigates; wait for the new document before DOM reads.
+      try {
+        await page.waitForLoadState('domcontentloaded', { timeout: 8000 });
+      } catch {
+        /* ignore */
+      }
 
-      const domRows = await extractPartnersFromDom(page, want.price);
+      let domRows = [];
+      try {
+        domRows = await extractPartnersFromDom(page, want.price);
+      } catch {
+        // Execution context destroyed by navigation — settle and retry once.
+        try {
+          await page.waitForTimeout(1500);
+          await page.waitForLoadState('domcontentloaded', { timeout: 8000 });
+          domRows = await extractPartnersFromDom(page, want.price);
+        } catch {
+          domRows = [];
+        }
+      }
       for (const row of domRows) {
         if (isPartnerCheckoutURL(row.url)) {
           addPartner(partnerMap, row.url, row.price || want.price, row.provider);
@@ -375,6 +431,9 @@ async function resolveSkyscannerPartners(req, config) {
             addPartner(partnerMap, href, want.price);
             continue;
           }
+          if (href && (/\/transport_deeplink\//i.test(href) || /skyscanner\./i.test(href))) {
+            deeplinkSeen.add(href.split('#')[0]);
+          }
           const ctx = page.context();
           const popupPromise = ctx.waitForEvent('page', { timeout: 8000 }).catch(() => null);
           await btn.click({ timeout: 4000 });
@@ -394,6 +453,21 @@ async function resolveSkyscannerPartners(req, config) {
           }
         } catch {
           /* next CTA */
+        }
+      }
+
+      // Peek up to a few captured Skyscanner redirectors into real seller hosts.
+      let peeked = 0;
+      for (const deeplink of deeplinkSeen) {
+        if (peeked >= 4 || partnerMap.size >= 3) break;
+        try {
+          const finalUrl = await peekRedirectTarget(page, deeplink, 10000);
+          if (finalUrl) {
+            addPartner(partnerMap, finalUrl, want.price);
+            peeked += 1;
+          }
+        } catch {
+          /* next */
         }
       }
 
