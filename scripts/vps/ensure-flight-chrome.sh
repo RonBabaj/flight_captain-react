@@ -18,6 +18,16 @@ USER_RUN="${FLIGHT_CHROME_USER:-fbmonitor}"
 LOG_TAG="ensure-flight-chrome"
 ENV_FILE="${FLIGHT_ENV_FILE:-/opt/apps/flight_captain-react/backend/.env}"
 
+# Sticky profile parity with Facebook monitor:
+#   FB:      /home/fbmonitor/chrome-profile  (CDP :9222)
+#   Flight:  /var/lib/flight-scraper-chrome  (CDP :9223 / gateway :9224)
+# NEVER rm -rf the profile. Restarts may kill Chrome process but cookies/local storage stay.
+# Refuse accidental wipe flags.
+if [[ "${FLIGHT_CHROME_WIPE_PROFILE:-0}" == "1" ]]; then
+  echo "[$LOG_TAG] ERROR: FLIGHT_CHROME_WIPE_PROFILE=1 is refused — sticky session must survive restarts" >&2
+  exit 1
+fi
+
 # Always stderr — chrome_proxy_args is captured into Chrome argv via mapfile.
 log() { echo "[$LOG_TAG] $*" >&2; }
 
@@ -110,13 +120,13 @@ ensure_gateway_proxy() {
 PROXY_GW="$(docker network inspect proxy --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2>/dev/null || true)"
 
 if [[ "${FLIGHT_CHROME_FORCE:-0}" == "1" ]]; then
-  log "FLIGHT_CHROME_FORCE=1 — stopping existing flight Chrome on :${PORT}"
+  log "FLIGHT_CHROME_FORCE=1 — stopping Chrome process only (keeping sticky profile ${PROFILE})"
   pkill -f -- "--user-data-dir=${PROFILE}" 2>/dev/null || true
   pkill -f -- "--remote-debugging-port=${PORT}" 2>/dev/null || true
   sleep 1
 elif curl -sf "http://127.0.0.1:${PORT}/json/version" >/dev/null 2>&1; then
-  log "OK: Chrome CDP already listening on ${PORT} (DISPLAY=${DISPLAY})"
-  log "NOTE: to change residential proxy, restart flight Chrome (proxy is set at Chrome start)"
+  log "OK: Chrome CDP already listening on ${PORT} (DISPLAY=${DISPLAY}) sticky profile=${PROFILE}"
+  log "NOTE: proxy is set only at Chrome start; empty SCRAPER_PROXY_URL = direct egress"
   ensure_gateway_proxy "$PROXY_GW"
   exit 0
 fi
@@ -126,8 +136,11 @@ if ! [ -S "/tmp/.X11-unix/X${DISPLAY#:}" ]; then
   exit 1
 fi
 
+# Create profile dir if missing — never delete existing contents.
 sudo mkdir -p "$PROFILE"
 sudo chown -R "$USER_RUN:$USER_RUN" "$PROFILE"
+# Durable sticky marker (survives Chrome process recycle; mirrors FB always-on profile).
+sudo -u "$USER_RUN" bash -c "mkdir -p '${PROFILE}' && date -Is > '${PROFILE}/.flight-sticky-session' && echo 'profile=${PROFILE}' >> '${PROFILE}/.flight-sticky-session'" 2>/dev/null || true
 sudo touch /var/log/flight-chrome.log /var/log/flight-chrome-socat.log
 sudo chown "$USER_RUN:$USER_RUN" /var/log/flight-chrome.log 2>/dev/null || true
 

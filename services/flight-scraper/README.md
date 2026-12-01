@@ -54,12 +54,12 @@ Skyscanner often serves **PerimeterX** (`/sttc/px/captcha-v2/`) to datacenter IP
 
 **Improve scrape reliability (highest impact first):**
 
-1. **Sticky headed Chrome** — keep `/var/lib/flight-scraper-chrome`; set `SCRAPER_SKY_FRESH_TAB=0` so scrapes reuse the PX-cleared tab (cold tabs re-arm captcha-v2).
-2. **One manual Press & Hold when PX appears** — VNC/`DISPLAY :99`; cookies stick in the profile above. Do **not** wipe the profile after a clear.
-3. **Direct egress by default** — leave `SCRAPER_PROXY_URL` empty (no gost / ipRoyal). Optional residential proxy is documented below if you re-enable it later.
+1. **Sticky headed Chrome (FB-monitor style)** — durable `/var/lib/flight-scraper-chrome` (see `scripts/vps/STICKY_FLIGHT_CHROME.md`). Watchdog may recycle the *process*; cookies stay. Never wipe the profile.
+2. **`SCRAPER_SKY_FRESH_TAB=0`** — required in prod. Cold tabs re-arm captcha-v2; PX retries reuse the sticky session (no `requestSkyFreshTab`).
+3. **Direct egress by default** — leave `SCRAPER_PROXY_URL` empty (no gost / ipRoyal).
 4. **Warm loop** — `SCRAPER_WARM_ON_START=1` (periodic **Kiwi only** by default; `SCRAPER_WARM_LOOP_SKY=1` only if you accept more idle PX).
 5. **Serial sites when blocked** — `SCRAPER_SERIAL_SITES=1` reduces parallel tab pressure on PX (slower per search).
-6. **Tune PX solver** — `SCRAPER_PX_SOLVE_ATTEMPTS`, `SCRAPER_PX_HOLD_MS` (headed Chrome only; no solve in headless Playwright).
+6. **Manual VNC only when PX still blocks** — operators Press&Hold on the sticky profile; do not wipe or force fresh tabs afterward.
 
 Scraper errors now distinguish **`skyscanner blocked (perimeterx captcha)`** vs empty JSON/DOM parses — check `flight-scraper` logs and `docker logs flight-scraper`.
 

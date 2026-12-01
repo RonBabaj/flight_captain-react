@@ -17,11 +17,14 @@ const SITE_HOST = {
   kiwi: /kiwi\.com\//i,
 };
 
-// Default: reuse headed Chrome tabs (always-fresh tabs re-arm PerimeterX).
-// One-shot force: after a PX fail, runWithRetries opens a new tab for the retry.
+// Sticky Flight Chrome (mirrors FB monitor /home/fbmonitor/chrome-profile):
+// Default ALWAYS reuses the headed CDP profile/tabs. Cold tabs re-arm captcha-v2.
+// Opt-in escape hatch only: SCRAPER_SKY_FRESH_TAB=1 (ops debugging — not for prod).
+// Do NOT call requestSkyFreshTab after PX — that was the cold-path that forced VNC.
 let forceSkyFreshTabOnce = false;
 
 function requestSkyFreshTab() {
+  // Kept for rare manual/ops callers; production PX retries must NOT use this.
   forceSkyFreshTabOnce = true;
 }
 
@@ -433,8 +436,12 @@ async function runWithRetries(config, label, runner) {
       const pxRetry =
         result?.error && isRetriablePxError(result.error) && i < attempts - 1 && /skyscanner/i.test(label);
       if (pxRetry) {
-        console.log(`[flight-scraper] ${label} PX blocked — fresh-tab retry ${i + 2}/${attempts}`);
-        requestSkyFreshTab();
+        // Sticky-session retry on the same Chrome profile/tabs (FB-monitor style).
+        // Never requestSkyFreshTab() here — a cold tab re-arms PerimeterX and burns the warm cookies.
+        console.log(
+          `[flight-scraper] ${label} PX blocked — sticky-session retry ${i + 2}/${attempts} (no fresh tab)`,
+        );
+        await new Promise((r) => setTimeout(r, 1200 + i * 400));
         continue;
       }
       // Empty result with a stable business error (wrong URL / calendar) — don't burn another scrape.
