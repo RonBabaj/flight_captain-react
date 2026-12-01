@@ -578,7 +578,29 @@ async function scrapeSkyscanner(req, config) {
             return { ok: true };
           }
           sawPxThisScrape = true;
-          const recovered = await recoverSkyCaptcha(page, { hasCards: cardsReady });
+          // Press-and-hold can burn minutes per attempt when PX never clears — cap it
+          // so scrape/resolve return instead of hanging the CDP lock forever.
+          const recoverBudgetMs = Math.min(
+            Math.max(Number(process.env.SCRAPER_PX_RECOVER_BUDGET_MS || 55000) || 55000, 12000),
+            120_000,
+          );
+          let recovered = { cleared: false, usable: false, hasCards: false, soft: false, hard: true };
+          try {
+            recovered = await Promise.race([
+              recoverSkyCaptcha(page, { hasCards: cardsReady }),
+              new Promise((resolve) =>
+                setTimeout(
+                  () => resolve({ cleared: false, usable: false, hasCards: false, soft: false, hard: true, timedOut: true }),
+                  recoverBudgetMs,
+                ),
+              ),
+            ]);
+            if (recovered.timedOut) {
+              console.log(`[flight-scraper] sky PX recover budgetMs=${recoverBudgetMs} timed out`);
+            }
+          } catch (err) {
+            console.log(`[flight-scraper] sky PX recover error: ${String(err.message || err).slice(0, 120)}`);
+          }
           if (recovered.cleared || recovered.usable) {
             console.log(
               `[flight-scraper] sky PX recover cleared=${recovered.cleared} usable=${recovered.usable} cards=${recovered.hasCards}`,
