@@ -17,8 +17,19 @@ const SITE_HOST = {
   kiwi: /kiwi\.com\//i,
 };
 
-/** Fresh Skyscanner tab every search triggers PerimeterX; default reuses headed Chrome tabs. */
+// Default: reuse headed Chrome tabs (always-fresh tabs re-arm PerimeterX).
+// One-shot force: after a PX fail, runWithRetries opens a new tab for the retry.
+let forceSkyFreshTabOnce = false;
+
+function requestSkyFreshTab() {
+  forceSkyFreshTabOnce = true;
+}
+
 function skyFreshTab() {
+  if (forceSkyFreshTabOnce) {
+    forceSkyFreshTabOnce = false;
+    return true;
+  }
   return process.env.SCRAPER_SKY_FRESH_TAB === '1';
 }
 
@@ -368,6 +379,12 @@ function isTransientScrapeError(msg) {
   );
 }
 
+function isRetriablePxError(msg) {
+  // Hard PX often clears on a fresh tab + second hold (prod: sky-only 14 offers after
+  // kiwi+sky burned on captcha-v2). Retry once instead of returning blocked immediately.
+  return /perimeterx|captcha|bot (check|protection)|access banned/i.test(String(msg || ''));
+}
+
 async function runWithRetries(config, label, runner) {
   const attempts = Math.max(1, config.sessionRetries || 1);
   let lastError = `${label}: no offers`;
@@ -378,7 +395,14 @@ async function runWithRetries(config, label, runner) {
         return { offers: result.offers, error: undefined };
       }
       if (result?.error) lastError = result.error;
-      // Empty result with a stable business error (bot wall / wrong URL) — don't burn another full scrape.
+      const pxRetry =
+        result?.error && isRetriablePxError(result.error) && i < attempts - 1 && /skyscanner/i.test(label);
+      if (pxRetry) {
+        console.log(`[flight-scraper] ${label} PX blocked — fresh-tab retry ${i + 2}/${attempts}`);
+        requestSkyFreshTab();
+        continue;
+      }
+      // Empty result with a stable business error (wrong URL / calendar) — don't burn another scrape.
       if (result?.error && !isTransientScrapeError(result.error)) {
         break;
       }
@@ -419,4 +443,5 @@ module.exports = {
   warmHomepage,
   pageLooksBlocked,
   pruneJunkPages,
+  requestSkyFreshTab,
 };

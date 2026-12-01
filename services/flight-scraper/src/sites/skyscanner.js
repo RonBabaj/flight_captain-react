@@ -12,7 +12,6 @@ const {
 const { parseRoundTripHm } = require('../localTime');
 const { pageLooksBlocked, getBlockState, urlIsCaptchaHardWall } = require('../browser/botWall');
 const { recoverSkyCaptcha, trySolvePerimeterX } = require('../browser/perimeterx');
-const { waitUntil } = require('../browser/fastLoad');
 const { noteSkyscannerBlocked } = require('../warm');
 
 /** Locale path segment after /transport/ for each Skyscanner TLD. */
@@ -161,14 +160,44 @@ async function skyDomHasCards(page) {
 /**
  * Wait only for visible fare cards. Unified/radar JSON is optional gravy if Playwright
  * happened to capture it — we never block on it. Cards on screen → scrape the DOM.
+ * If PerimeterX hard-wall appears mid-wait, stop early so the caller can recover
+ * (sess_dn9bkna1pv0r sat ~9m on captcha-v2 without ever calling recover).
+ * Returns { ok, wall?, hard?, soft? }.
  */
 async function waitForSkyCards(page, config, opts = {}) {
   const waitMs = skyResultsWaitMs(config, opts);
-  if (await skyDomHasCards(page)) return true;
+  if (await skyDomHasCards(page)) return { ok: true };
   console.log(
     `[flight-scraper] sky waiting for cards up to ${waitMs}ms${opts.afterPx ? ' (post-PX)' : ''}`,
   );
-  return waitUntil(page, () => skyDomHasCards(page), { timeoutMs: waitMs, intervalMs: 400 });
+  const started = Date.now();
+  while (Date.now() - started < waitMs) {
+    try {
+      if (await skyDomHasCards(page)) return { ok: true };
+      const state = await getBlockState(page);
+      if (state.hard || urlIsCaptchaHardWall(page.url())) {
+        console.log('[flight-scraper] sky hard PX wall during card wait — hand off to recover');
+        return { ok: false, wall: true, hard: true, soft: false };
+      }
+      if (state.soft && !opts.afterPx) {
+        console.log('[flight-scraper] sky soft PX during card wait — hand off to recover');
+        return { ok: false, wall: true, hard: false, soft: true };
+      }
+    } catch {
+      /* keep polling */
+    }
+    await page.waitForTimeout(400);
+  }
+  try {
+    if (await skyDomHasCards(page)) return { ok: true };
+  } catch {
+    /* ignore */
+  }
+  const state = await getBlockState(page).catch(() => ({ hard: false, soft: false }));
+  if (state.hard || state.soft) {
+    return { ok: false, wall: true, hard: !!state.hard, soft: !!state.soft };
+  }
+  return { ok: false };
 }
 
 async function readDomCardRows(page) {
@@ -470,6 +499,7 @@ async function scrapeSkyscanner(req, config) {
               // while the results page is still spinning up.
               if (!(await cardsReady()) && !overSkyBudget()) {
                 await waitForSkyCards(page, config, { afterPx: true });
+                // Ignore wall signal here — we already recovered once; caller scrapes next.
               }
             }
             return { ok: true, soft: recovered.soft };
@@ -555,7 +585,31 @@ async function scrapeSkyscanner(req, config) {
           }
         }
 
-        await waitForSkyCards(page, config, { afterPx: sawPxThisScrape });
+        // Wait for cards; if PX appears mid-wait, recover immediately (do not sit on captcha-v2).
+        let cardWait = await waitForSkyCards(page, config, { afterPx: sawPxThisScrape });
+        if (cardWait.wall && !overSkyBudget()) {
+          wall = await clearOrBypassWall();
+          if (!wall.ok) {
+            const earlyDom = await scrapeDomNow('mid-wait-wall');
+            if (earlyDom) return earlyDom;
+            if (endedOnWall) await closePageIfPoisoned(page);
+            return [];
+          }
+          if (!(await cardsReady())) {
+            cardWait = await waitForSkyCards(page, config, { afterPx: true });
+            if (cardWait.wall && !overSkyBudget()) {
+              wall = await clearOrBypassWall();
+              if (!wall.ok) {
+                const earlyDom = await scrapeDomNow('mid-wait-wall-2');
+                if (earlyDom) return earlyDom;
+                return [];
+              }
+              if (!(await cardsReady())) {
+                await waitForSkyCards(page, config, { afterPx: true });
+              }
+            }
+          }
+        }
         if (overSkyBudget() && !(await cardsReady())) return [];
 
         // Cards on screen → scrape them. Do not wait for unified JSON.
@@ -575,6 +629,11 @@ async function scrapeSkyscanner(req, config) {
         // Mid-search PX swap: hold + resume, then DOM again.
         if ((await getBlockState(page)).blocked || urlIsCaptchaHardWall(page.url())) {
           wall = await clearOrBypassWall();
+          if (!wall.ok) {
+            const earlyDom = await scrapeDomNow('mid-search-wall');
+            if (earlyDom) return earlyDom;
+            return [];
+          }
           if (!overSkyBudget() && urlMissingSearchDates(page.url())) {
             try {
               await gotoAndSettle(page, url, config, { networkIdleMs: 3500 });
@@ -583,7 +642,13 @@ async function scrapeSkyscanner(req, config) {
             }
             await clearOrBypassWall();
           }
-          await waitForSkyCards(page, config);
+          cardWait = await waitForSkyCards(page, config, { afterPx: true });
+          if (cardWait.wall && !overSkyBudget()) {
+            await clearOrBypassWall();
+            if (!(await cardsReady())) {
+              await waitForSkyCards(page, config, { afterPx: true });
+            }
+          }
           domRows = await readDomCardRows(page);
           fromDom = offersFromDomRows(domRows, req, url, config);
           if (fromDom.length) {
