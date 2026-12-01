@@ -3,7 +3,7 @@
 const { scrapeKiwi } = require('./sites/kiwi');
 const { scrapeSkyscanner } = require('./sites/skyscanner');
 const { scrapeExpedia } = require('./sites/expedia');
-const { isSkyscannerBlocked } = require('./warm');
+const { isSkyscannerBlocked, clearSkyscannerBlocked } = require('./warm');
 const { resetCdpLock } = require('./browser/cdpLock');
 const { chromeRecentlyRestarted } = require('./browser/cdpHeal');
 const {
@@ -37,6 +37,9 @@ async function runWithSiteBudget(site, req, config) {
           error ? ` error=${String(error).slice(0, 120)}` : ''
         }`,
       );
+      if (site === 'skyscanner' && (offers || []).length) {
+        clearSkyscannerBlocked();
+      }
       return {
         site,
         offers: offers || [],

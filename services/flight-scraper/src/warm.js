@@ -346,6 +346,11 @@ function noteSkyscannerBlocked() {
   persistSkyBlockUntil(skyscannerBlockedUntil);
 }
 
+function clearSkyscannerBlocked() {
+  skyscannerBlockedUntil = 0;
+  persistSkyBlockUntil(0);
+}
+
 function isSkyscannerBlocked() {
   loadSkyBlockUntil();
   return Date.now() < skyscannerBlockedUntil;
@@ -357,5 +362,6 @@ module.exports = {
   startWarmLoop,
   warmUrlsForPass,
   noteSkyscannerBlocked,
+  clearSkyscannerBlocked,
   isSkyscannerBlocked,
 };
