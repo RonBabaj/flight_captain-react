@@ -250,7 +250,8 @@ export const COUNTRY_DIRECTORY: CountryEntry[] = [
   { code: 'VC', name: 'St. Vincent & Grenadines', nameHe: 'סנט וינסנט והגרנדינים', nameRu: 'Сент-Винсент и Гренадины' },
   { code: 'VE', name: 'Venezuela', nameHe: 'ונצואלה', nameRu: 'Венесуэла', primaryAirport: 'CCS' },
   { code: 'VG', name: 'British Virgin Islands', nameHe: 'איי הבתולה הבריטיים', nameRu: 'Виргинские о-ва (Великобритания)' },
-  { code: 'VI', name: 'U.S. Virgin Islands', nameHe: 'איי הבתולה של ארצות הברית', nameRu: 'Виргинские о-ва (США)' },
+  // primaryAirport STT pairs with backend country_airports.tsv (STT,STX).
+  { code: 'VI', name: 'U.S. Virgin Islands', nameHe: 'איי הבתולה של ארצות הברית', nameRu: 'Виргинские о-ва (США)', primaryAirport: 'STT' },
   { code: 'VN', name: 'Vietnam', nameHe: 'וייטנאם', nameRu: 'Вьетнам', primaryAirport: 'SGN' },
   { code: 'VU', name: 'Vanuatu', nameHe: 'ונואטו', nameRu: 'Вануату' },
   { code: 'WF', name: 'Wallis & Futuna', nameHe: 'איי ווליס ופוטונה', nameRu: 'Уоллис и Футуна' },
