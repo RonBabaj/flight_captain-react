@@ -6,8 +6,20 @@ function pxHoldMs() {
   return Math.min(Math.max(Number(process.env.SCRAPER_PX_HOLD_MS || 7200) || 7200, 3000), 16_000);
 }
 
+/**
+ * Sticky Flight Chrome: default 0 — no Press&Hold automation.
+ * Leave captcha-v2 on the headed profile for human VNC.
+ * SCRAPER_SKY_FRESH_TAB=1 (debug) still defaults to 6 auto attempts.
+ * Explicit SCRAPER_PX_SOLVE_ATTEMPTS=0 disables hold even in fresh-tab mode.
+ */
 function pxSolveAttempts() {
-  return Math.min(Math.max(Number(process.env.SCRAPER_PX_SOLVE_ATTEMPTS || 6) || 6, 1), 10);
+  const raw = process.env.SCRAPER_PX_SOLVE_ATTEMPTS;
+  if (raw === undefined || raw === '') {
+    return process.env.SCRAPER_SKY_FRESH_TAB === '1' ? 6 : 0;
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(n, 10);
 }
 
 async function pressHoldAt(page, x, y, holdMs) {
@@ -108,6 +120,18 @@ async function trySolvePerimeterX(page) {
   }
 
   const attempts = pxSolveAttempts();
+  if (attempts <= 0) {
+    // Sticky prod: do not mouse-spam Press&Hold — bring captcha front for VNC.
+    try {
+      await page.bringToFront();
+    } catch {
+      /* ignore */
+    }
+    console.log(
+      '[flight-scraper] PX auto-hold disabled (SCRAPER_PX_SOLVE_ATTEMPTS=0) — captcha left for VNC',
+    );
+    return false;
+  }
   for (let attempt = 0; attempt < attempts; attempt++) {
     const holdMs = pxHoldMs() + attempt * 400;
     const targets = await collectHoldTargets(page);

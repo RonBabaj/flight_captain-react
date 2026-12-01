@@ -8,6 +8,7 @@ const { withCdpLock } = require('./cdpLock');
 const { getOpenPageHook } = require('./parallelContext');
 const { blockHeavyResources } = require('./fastLoad');
 const { requestCdpHeal } = require('./cdpHeal');
+const { pxSolveAttempts } = require('./perimeterx');
 
 let browserPromises = {};
 
@@ -59,6 +60,19 @@ async function connectOverCdp(cdpUrl) {
   throw lastErr || new Error(`CDP connect failed: ${cdpUrl}`);
 }
 
+function isCaptchaHardUrl(url) {
+  return /captcha-v2|px-cloud|sttc\/px/i.test(String(url || ''));
+}
+
+/**
+ * Sticky Flight Chrome keeps captcha-v2 tabs for human VNC Press&Hold.
+ * Closing them forced cold nav that re-armed PerimeterX (live bot-protection path).
+ * Fresh-tab debug (SCRAPER_SKY_FRESH_TAB=1) still closes poisoned tabs.
+ */
+function keepCaptchaTabsForVnc() {
+  return !skyFreshTab();
+}
+
 /** Close a tab we used when it ended on PerimeterX so the next scrape does not reuse captcha. */
 async function closePageIfPoisoned(page) {
   if (!page) return;
@@ -68,7 +82,15 @@ async function closePageIfPoisoned(page) {
   } catch {
     return;
   }
-  if (/captcha-v2|px-cloud|sttc\/px/i.test(url) || (await pageLooksBlocked(page))) {
+  if (keepCaptchaTabsForVnc() && isCaptchaHardUrl(url)) {
+    try {
+      await page.bringToFront();
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+  if (isCaptchaHardUrl(url) || (await pageLooksBlocked(page))) {
     await page.close().catch(() => {});
   }
 }
@@ -76,6 +98,7 @@ async function closePageIfPoisoned(page) {
 /** Close captcha / PX tabs so the next navigation does not inherit a poisoned session. */
 async function closePoisonedTabs(context, site) {
   if (!context) return;
+  const keepCaptcha = keepCaptchaTabsForVnc();
   const pat = site ? SITE_HOST[site] : null;
   for (const p of context.pages()) {
     let url = '';
@@ -84,8 +107,11 @@ async function closePoisonedTabs(context, site) {
     } catch {
       continue;
     }
+    if (keepCaptcha && isCaptchaHardUrl(url)) {
+      continue;
+    }
     const poisoned =
-      /captcha-v2|px-cloud|sttc\/px/i.test(url) || (pat && pat.test(url) && (await pageLooksBlocked(p)));
+      isCaptchaHardUrl(url) || (pat && pat.test(url) && (await pageLooksBlocked(p)));
     if (poisoned) {
       await p.close().catch(() => {});
     }
@@ -94,7 +120,7 @@ async function closePoisonedTabs(context, site) {
 
 function isHealthySkyResultsUrl(url) {
   const u = String(url || '');
-  if (!u || /captcha-v2|px-cloud|sttc\/px/i.test(u)) return false;
+  if (!u || isCaptchaHardUrl(u)) return false;
   if (!SITE_HOST.skyscanner.test(u)) return false;
   return /\/transport\/(vols|flights)\//i.test(u);
 }
@@ -120,7 +146,7 @@ async function pickReusablePage(context, site, opts = {}) {
     } catch {
       continue;
     }
-    if (/captcha-v2|px-cloud|sttc\/px/i.test(url)) continue;
+    if (isCaptchaHardUrl(url)) continue;
     // about:blank is not a warmed listing — never treat it as reuse for resolve.
     if (!url || /^about:blank$/i.test(url)) continue;
     if (!pat.test(url)) continue;
@@ -132,6 +158,7 @@ async function pickReusablePage(context, site, opts = {}) {
 
 async function pruneJunkPages(context) {
   if (!context) return;
+  const keepCaptcha = keepCaptchaTabsForVnc();
   const pages = context.pages();
   for (const p of pages) {
     let href = '';
@@ -140,6 +167,8 @@ async function pruneJunkPages(context) {
     } catch {
       continue;
     }
+    // Sticky: never prune captcha-v2 — operators Press&Hold on that tab via VNC.
+    if (keepCaptcha && isCaptchaHardUrl(href)) continue;
     if (
       /safeframe|doubleclick|rubicon|onetag|px-cloud|captcha-v2|sttc\/px|googlesyndication|recaptcha|criteo|pubmatic|inmobi/i.test(
         href,
@@ -306,7 +335,8 @@ async function withCdpBrowser(config, fn) {
           pageUrl = '';
         }
         const keepSkyListing = site === 'skyscanner' && isHealthySkyResultsUrl(pageUrl);
-        if (!reuse && !keepSkyListing && !opts.keepOpen) {
+        const keepCaptcha = keepCaptchaTabsForVnc() && isCaptchaHardUrl(pageUrl);
+        if (!reuse && !keepSkyListing && !keepCaptcha && !opts.keepOpen) {
           await page.close().catch(() => {});
         }
         if (site) {
@@ -433,8 +463,14 @@ async function runWithRetries(config, label, runner) {
         return { offers: result.offers, partners: result.partners || [], error: undefined };
       }
       if (result?.error) lastError = result.error;
+      // When auto-hold is off (sticky VNC path), fail fast — a second scrape just
+      // burns the recover budget while captcha sits waiting for a human.
       const pxRetry =
-        result?.error && isRetriablePxError(result.error) && i < attempts - 1 && /skyscanner/i.test(label);
+        result?.error &&
+        isRetriablePxError(result.error) &&
+        i < attempts - 1 &&
+        /skyscanner/i.test(label) &&
+        pxSolveAttempts() > 0;
       if (pxRetry) {
         // Sticky-session retry on the same Chrome profile/tabs (FB-monitor style).
         // Never requestSkyFreshTab() here — a cold tab re-arms PerimeterX and burns the warm cookies.
@@ -486,4 +522,7 @@ module.exports = {
   pageLooksBlocked,
   pruneJunkPages,
   requestSkyFreshTab,
+  keepCaptchaTabsForVnc,
+  isCaptchaHardUrl,
+  isHealthySkyResultsUrl,
 };

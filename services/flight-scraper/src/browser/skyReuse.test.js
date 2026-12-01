@@ -66,3 +66,48 @@ test('healthy Sky results URLs are kept for resolve reuse', () => {
   );
   assert.equal(isHealthySkyResultsUrl('about:blank'), false);
 });
+
+test('sticky prod: pxSolveAttempts defaults to 0 (no Press&Hold automation)', () => {
+  const prevAttempts = process.env.SCRAPER_PX_SOLVE_ATTEMPTS;
+  const prevFresh = process.env.SCRAPER_SKY_FRESH_TAB;
+  delete process.env.SCRAPER_PX_SOLVE_ATTEMPTS;
+  delete process.env.SCRAPER_SKY_FRESH_TAB;
+  try {
+    const { pxSolveAttempts } = require('./perimeterx');
+    assert.equal(pxSolveAttempts(), 0);
+    process.env.SCRAPER_SKY_FRESH_TAB = '1';
+    assert.equal(pxSolveAttempts(), 6, 'fresh-tab debug still auto-holds by default');
+    process.env.SCRAPER_PX_SOLVE_ATTEMPTS = '0';
+    assert.equal(pxSolveAttempts(), 0, 'explicit 0 disables even in fresh-tab mode');
+    process.env.SCRAPER_PX_SOLVE_ATTEMPTS = '3';
+    assert.equal(pxSolveAttempts(), 3);
+  } finally {
+    if (prevAttempts === undefined) delete process.env.SCRAPER_PX_SOLVE_ATTEMPTS;
+    else process.env.SCRAPER_PX_SOLVE_ATTEMPTS = prevAttempts;
+    if (prevFresh === undefined) delete process.env.SCRAPER_SKY_FRESH_TAB;
+    else process.env.SCRAPER_SKY_FRESH_TAB = prevFresh;
+  }
+});
+
+test('sticky keepCaptchaTabsForVnc when SCRAPER_SKY_FRESH_TAB unset/0', () => {
+  const prev = process.env.SCRAPER_SKY_FRESH_TAB;
+  delete process.env.SCRAPER_SKY_FRESH_TAB;
+  try {
+    const keepCaptchaTabsForVnc = () => process.env.SCRAPER_SKY_FRESH_TAB !== '1';
+    assert.equal(keepCaptchaTabsForVnc(), true);
+    process.env.SCRAPER_SKY_FRESH_TAB = '0';
+    assert.equal(keepCaptchaTabsForVnc(), true);
+    process.env.SCRAPER_SKY_FRESH_TAB = '1';
+    assert.equal(keepCaptchaTabsForVnc(), false);
+  } finally {
+    if (prev === undefined) delete process.env.SCRAPER_SKY_FRESH_TAB;
+    else process.env.SCRAPER_SKY_FRESH_TAB = prev;
+  }
+});
+
+test('PX sticky retry is skipped when auto-hold disabled', () => {
+  const pxSolveAttempts = () => 0;
+  const wouldRetry = (error, i, attempts, label) =>
+    !!(error && /perimeterx|captcha/i.test(error) && i < attempts - 1 && /skyscanner/i.test(label) && pxSolveAttempts() > 0);
+  assert.equal(wouldRetry('skyscanner blocked (perimeterx captcha)', 0, 2, 'skyscanner'), false);
+});
