@@ -699,7 +699,15 @@ async function scrapeSkyscanner(req, config) {
           // Even on wall failure, scrape cards if present (overlay on results).
           const earlyDom = await scrapeDomNow('wall-fail');
           if (earlyDom) return earlyDom;
-          if (endedOnWall) await closePageIfPoisoned(page);
+          // Sticky VNC: never closePageIfPoisoned here — leave captcha-v2 for Press&Hold.
+          if (endedOnWall && pxSolveAttempts() > 0) await closePageIfPoisoned(page);
+          else if (endedOnWall) {
+            try {
+              await page.bringToFront();
+            } catch {
+              /* ignore */
+            }
+          }
           return [];
         }
 
@@ -740,7 +748,14 @@ async function scrapeSkyscanner(req, config) {
           if (!wall.ok) {
             const earlyDom = await scrapeDomNow('mid-wait-wall');
             if (earlyDom) return earlyDom;
-            if (endedOnWall) await closePageIfPoisoned(page);
+            if (endedOnWall && pxSolveAttempts() > 0) await closePageIfPoisoned(page);
+            else if (endedOnWall) {
+              try {
+                await page.bringToFront();
+              } catch {
+                /* ignore */
+              }
+            }
             return [];
           }
           if (!(await cardsReady())) {

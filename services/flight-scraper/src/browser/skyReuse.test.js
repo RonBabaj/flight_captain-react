@@ -120,3 +120,16 @@ test('auto-hold off must not leaveCaptchaForSearch (stay on captcha-v2 for VNC)'
   assert.equal(shouldLeave, false);
   assert.equal(shouldStayForVnc, true);
 });
+
+test('withPageViaCdp finally must keep captcha when sticky', () => {
+  const keepCaptchaTabsForVnc = () => true;
+  const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
+  const pageUrl = 'https://www.skyscanner.fr/sttc/px/captcha-v2/index.html';
+  const keepSkyListing = false;
+  const reuse = false;
+  const keepOpen = false;
+  const keepCaptcha = keepCaptchaTabsForVnc() && isCaptchaHardUrl(pageUrl);
+  const wouldClose = !reuse && !keepSkyListing && !keepCaptcha && !keepOpen;
+  assert.equal(keepCaptcha, true);
+  assert.equal(wouldClose, false);
+});

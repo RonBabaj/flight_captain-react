@@ -253,7 +253,10 @@ async function withPageViaCdp(cdpUrl, config, fn, _proxyUrl, options = {}) {
       // Keep a healthy Sky results tab open so resolve-partners can preferReuse it.
       // SCRAPER_SKY_FRESH_TAB closes every scrape tab otherwise → resolve hits PX → partners=0.
       const keepSkyListing = site === 'skyscanner' && isHealthySkyResultsUrl(pageUrl);
-      if (!reuse && !keepSkyListing && !options.keepOpen) {
+      // Sticky: also keep captcha-v2 — withPageViaCdp is the single-site path that was
+      // still page.close()-ing the VNC Press&Hold surface after #280/#281.
+      const keepCaptcha = keepCaptchaTabsForVnc() && isCaptchaHardUrl(pageUrl);
+      if (!reuse && !keepSkyListing && !keepCaptcha && !options.keepOpen) {
         try {
           await page.close();
         } catch {
