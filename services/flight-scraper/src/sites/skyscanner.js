@@ -227,13 +227,15 @@ async function readDomCardRows(page) {
             fullText.match(/Montant total\s*:\s*(\d[\d\s.,]*)\s*€/i);
           priceText = m ? m[0] : '';
         }
-        // Prefer visible route clock pairs over a11y prose (avoids duration noise).
+        // Collect visible route clocks AND full-card clocks. RT cards often expose only
+        // outbound in route-partial-time while return lives in a11y prose / collapsed leg.
         const routeTimes = [];
         card.querySelectorAll('[data-testid="route-partial-time"]').forEach((el) => {
           const t = (el.textContent || '').trim();
           if (/^([01]?\d|2[0-3]):([0-5]\d)$/.test(t)) routeTimes.push(t);
         });
-        const times = routeTimes.length >= 2 ? routeTimes : fullText.match(hmRe) || [];
+        const textTimes = fullText.match(hmRe) || [];
+        const times = routeTimes.length >= textTimes.length ? routeTimes : textTimes;
         const airlines = [];
         const pushAirline = (raw) => {
           const label = String(raw || '')
@@ -279,26 +281,36 @@ async function readDomCardRows(page) {
   }
 }
 
+function clocksFromDomRow(row, req) {
+  const fromTimes =
+    Array.isArray(row.times) && row.times.length >= 2
+      ? {
+          outbound: { depHm: row.times[0], arrHm: row.times[1] },
+          ...(row.times.length >= 4
+            ? { inbound: { depHm: row.times[2], arrHm: row.times[3] } }
+            : {}),
+        }
+      : null;
+  const fromText = parseRoundTripHm(row.text);
+  // RT searches: never keep outbound-only clocks when a11y text has return times.
+  // Visible route-partial-time often only lists the outbound pair (UI "return not loaded").
+  if (req.returnDate) {
+    if (fromText?.inbound?.depHm && fromText?.inbound?.arrHm) return fromText;
+    if (fromTimes?.inbound?.depHm && fromTimes?.inbound?.arrHm) return fromTimes;
+    return fromText || fromTimes;
+  }
+  return fromTimes || fromText;
+}
+
 function offersFromDomRows(dom, req, url, config) {
   const fromDom = [];
   const seenDom = new Set();
   for (const row of dom) {
     const price = parsePriceText(row.priceText) || parsePriceText(row.text);
     if (!price) continue;
-    let clocks = null;
-    if (Array.isArray(row.times) && row.times.length >= 2) {
-      clocks = {
-        outbound: { depHm: row.times[0], arrHm: row.times[1] },
-      };
-      if (row.times.length >= 4) {
-        clocks.inbound = { depHm: row.times[2], arrHm: row.times[3] };
-      }
-    } else {
-      clocks = parseRoundTripHm(row.text);
-    }
+    const clocks = clocksFromDomRow(row, req);
     if (!clocks) continue;
-    // Round-trip search with only outbound clocks on the card — still keep the offer;
-    // missing inbound used to drop every DOM row when JSON was empty (Sky 0).
+    // Keep incomplete RT rows only as last resort — prefer cards with inbound clocks.
     const fromText = airlinesFromCardText(row.text);
     const outboundAirline =
       (Array.isArray(row.airlines) && row.airlines[0]) || fromText.outbound || undefined;
@@ -323,7 +335,15 @@ function offersFromDomRows(dom, req, url, config) {
       }),
     );
   }
-  return fromDom.slice(0, config.maxOffersPerSite || 60);
+  const max = config.maxOffersPerSite || 60;
+  if (req.returnDate) {
+    const withInbound = fromDom.filter((o) =>
+      (o.segments || []).some((s) => String(s.leg || '').toLowerCase() === 'inbound'),
+    );
+    // Prefer complete RT cards; outbound-only shells become "return not loaded" in the UI.
+    if (withInbound.length) return withInbound.slice(0, max);
+  }
+  return fromDom.slice(0, max);
 }
 
 async function humanSkyPause(page) {

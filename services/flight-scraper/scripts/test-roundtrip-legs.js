@@ -65,4 +65,26 @@ assert.strictEqual(frSegs[1].leg, 'inbound');
 assert.strictEqual(frSegs[0].airlineCode, 'Tus Airways');
 assert.strictEqual(frSegs[1].airlineCode, 'Smart Wings');
 
+// Prefer aller/retour sections so connecting outbound clocks don't steal inbound pair.
+const connectingOutbound =
+  'Vol aller opéré par Austrian Airlines\nDépart à 08:00. Arrivée à 10:00.\n' +
+  'Escale 12:00–14:00\nDépart à 14:30. Arrivée à 16:00.\n' +
+  'Vol retour opéré par Austrian Airlines.\nDépart à 18:25 depuis Vienne. Arrivée à 23:55.';
+const conn = parseRoundTripHm(connectingOutbound);
+assert.deepStrictEqual(conn, {
+  outbound: { depHm: '08:00', arrHm: '10:00' },
+  inbound: { depHm: '18:25', arrHm: '23:55' },
+});
+
+// Visible route clocks only outbound; a11y text has return — RT must take text inbound.
+const { segmentsFromRoundTripClocks: segsFn } = require('../src/normalize');
+const textClocks = parseRoundTripHm(
+  '03:55 07:40 Direct\nVol aller\nDépart à 03:55. Arrivée à 07:40.\n' +
+    'Vol retour\nDépart à 16:30. Arrivée à 22:35.',
+);
+assert.ok(textClocks.inbound);
+const fixed = segsFn(req, textClocks);
+assert.strictEqual(fixed.length, 2);
+assert.strictEqual(fixed[1].leg, 'inbound');
+
 console.log('roundtrip legs ok');
