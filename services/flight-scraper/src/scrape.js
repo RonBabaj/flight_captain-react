@@ -4,7 +4,6 @@ const { scrapeKiwi } = require('./sites/kiwi');
 const { scrapeSkyscanner } = require('./sites/skyscanner');
 const { scrapeExpedia } = require('./sites/expedia');
 const { isSkyscannerBlocked, clearSkyscannerBlocked } = require('./warm');
-const { resetCdpLock } = require('./browser/cdpLock');
 const { chromeRecentlyRestarted } = require('./browser/cdpHeal');
 const {
   totalScrapeBudgetMs,
@@ -64,8 +63,11 @@ async function runWithSiteBudget(site, req, config) {
   const timeout = new Promise((resolve) => {
     timer = setTimeout(() => {
       timedOut = true;
-      console.log(`[flight-scraper] site=${site} siteMaxMs=${budgetMs} exceeded`);
-      resetCdpLock(`${site}_site_budget`);
+      // Fairness signal only — do not reset CDP lock or discard the in-flight scrape.
+      // Prod sess_dn9aqaaou9jx: empty at 150s → 16 Sky offers at 232s after we already returned.
+      console.log(
+        `[flight-scraper] site=${site} siteMaxMs=${budgetMs} exceeded — waiting for in-flight scrape`,
+      );
       resolve({
         site,
         offers: [],
@@ -76,27 +78,26 @@ async function runWithSiteBudget(site, req, config) {
   });
   const result = await Promise.race([work, timeout]);
   clearTimeout(timer);
-  // Orphaned CDP scrapes often finish with offers shortly after the site budget race
-  // (prod: 90s/210s empty → ~223s with offers). Wait a short grace before returning empty.
+  // Always await the in-flight work so kiwi+skyscanner UI searches keep late Sky offers.
   if (timedOut && result.error === 'site time budget exceeded') {
-    const graceMs = Math.min(
-      Math.max(Number(process.env.SCRAPER_SITE_BUDGET_GRACE_MS || 45_000) || 45_000, 0),
-      90_000,
-    );
-    if (graceMs > 0) {
-      const late = await Promise.race([
-        work,
-        new Promise((resolve) => setTimeout(() => resolve(null), graceMs)),
-      ]);
+    try {
+      const late = await work;
       if (late && (late.offers || []).length) {
         console.log(
           `[flight-scraper] site=${site} recovered after budget offers=${late.offers.length} durationMs=${late.durationMs}`,
         );
         if (site === 'skyscanner') clearSkyscannerBlocked();
-        return late;
+        return { ...late, error: undefined };
       }
+      if (late) return late;
+    } catch (err) {
+      return {
+        site,
+        offers: [],
+        error: String(err.message || err),
+        durationMs: Date.now() - started,
+      };
     }
-    work.catch(() => {});
   }
   return result;
 }
