@@ -11,7 +11,7 @@ const {
 } = require('./skyscannerParse');
 const { parseRoundTripHm } = require('../localTime');
 const { pageLooksBlocked, getBlockState, urlIsCaptchaHardWall } = require('../browser/botWall');
-const { recoverSkyCaptcha, trySolvePerimeterX } = require('../browser/perimeterx');
+const { recoverSkyCaptcha, trySolvePerimeterX, pxSolveAttempts } = require('../browser/perimeterx');
 const { noteSkyscannerBlocked } = require('../warm');
 
 /** Locale path segment after /transport/ for each Skyscanner TLD. */
@@ -578,12 +578,15 @@ async function scrapeSkyscanner(req, config) {
             return { ok: true };
           }
           sawPxThisScrape = true;
-          // Press-and-hold can burn minutes per attempt when PX never clears — cap it
-          // so scrape/resolve return instead of hanging the CDP lock forever.
-          const recoverBudgetMs = Math.min(
-            Math.max(Number(process.env.SCRAPER_PX_RECOVER_BUDGET_MS || 55000) || 55000, 12000),
-            120_000,
-          );
+          // Sticky VNC path (SCRAPER_PX_SOLVE_ATTEMPTS=0): do not burn a 55s recover budget —
+          // auto-hold is off; leave captcha-v2 frontmost for a human Press&Hold.
+          const autoHold = pxSolveAttempts() > 0;
+          const recoverBudgetMs = autoHold
+            ? Math.min(
+                Math.max(Number(process.env.SCRAPER_PX_RECOVER_BUDGET_MS || 55000) || 55000, 12000),
+                120_000,
+              )
+            : Math.min(Math.max(Number(process.env.SCRAPER_PX_RECOVER_BUDGET_MS || 4000) || 4000, 1500), 12_000);
           let recovered = { cleared: false, usable: false, hasCards: false, soft: false, hard: true };
           try {
             recovered = await Promise.race([
@@ -615,6 +618,19 @@ async function scrapeSkyscanner(req, config) {
               }
             }
             return { ok: true, soft: recovered.soft };
+          }
+          // Auto-hold off: NEVER leaveCaptchaForSearch — that navigates off captcha-v2 and
+          // the tab then gets closed, destroying the VNC Press&Hold surface (#280 follow-up).
+          if (urlIsCaptchaHardWall(page.url()) && !autoHold) {
+            console.log('[flight-scraper] sky PX — staying on captcha-v2 for VNC (auto-hold off)');
+            try {
+              await page.bringToFront();
+            } catch {
+              /* ignore */
+            }
+            endedOnWall = true;
+            noteSkyscannerBlocked();
+            return { ok: false };
           }
           if (!overSkyBudget() && urlIsCaptchaHardWall(page.url())) {
             const left = await leaveCaptchaForSearch(page, req, config, preferFr);
