@@ -459,29 +459,45 @@ async function scrapeSkyscanner(req, config) {
           return parsed.length && !missingReturn ? parsed.slice(0, config.maxOffersPerSite) : [];
         };
 
+        const scrapeDomNow = async (reason) => {
+          const rows = await readDomCardRows(page);
+          const fromDom = offersFromDomRows(rows, req, url, config);
+          if (fromDom.length) {
+            console.log(`[flight-scraper] sky DOM offers=${fromDom.length} (${reason})`);
+            endedOnWall = false;
+            return fromDom;
+          }
+          return null;
+        };
+
         let wall = await clearOrBypassWall();
         if (!wall.ok || overSkyBudget()) {
           // Even on wall failure, scrape cards if present (overlay on results).
-          const earlyDom = offersFromDomRows(await readDomCardRows(page), req, url, config);
-          if (earlyDom.length) {
-            endedOnWall = false;
-            return earlyDom;
-          }
+          const earlyDom = await scrapeDomNow('wall-fail');
+          if (earlyDom) return earlyDom;
           if (endedOnWall) await closePageIfPoisoned(page);
           return [];
         }
 
-        await ensureDatedResultsUrl(page, req, config, preferFr);
-        if (overSkyBudget()) return [];
-
-        wall = await clearOrBypassWall();
-        if (!wall.ok) {
-          const earlyDom = offersFromDomRows(await readDomCardRows(page), req, url, config);
-          if (earlyDom.length) {
-            endedOnWall = false;
-            return earlyDom;
+        // Critical: after PX clear, fare cards are often already on screen.
+        // Do NOT call ensureDatedResultsUrl here — re-navigation re-arms captcha-v2
+        // and drops the cards we just recovered (logs: cards=true → hard=true cards=0).
+        if (await cardsReady()) {
+          const early = await scrapeDomNow('post-px-immediate');
+          if (early) return early;
+        } else {
+          await ensureDatedResultsUrl(page, req, config, preferFr);
+          if (overSkyBudget()) return [];
+          wall = await clearOrBypassWall();
+          if (!wall.ok) {
+            const earlyDom = await scrapeDomNow('post-ensure-wall');
+            if (earlyDom) return earlyDom;
+            return [];
           }
-          return [];
+          if (await cardsReady()) {
+            const early = await scrapeDomNow('post-ensure-cards');
+            if (early) return early;
+          }
         }
         if ((urlMissingSearchDates(page.url()) || urlLooksLikePriceCalendar(page.url())) && !(await cardsReady())) {
           // One more host/date repair before giving up as calendar.
@@ -762,4 +778,5 @@ module.exports = {
   trySolvePerimeterX,
   ensureDatedResultsUrl,
   parsePriceText,
+  offersFromDomRows,
 };
