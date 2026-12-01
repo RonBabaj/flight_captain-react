@@ -1300,6 +1300,43 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
     Animated.timing(fadeAnim, { toValue: 1, duration: motion.standardMs + 30, useNativeDriver: true }).start();
   }, [results.length, filtered.length, bootstrappingSession, status, sessionId, fadeAnim, reducedMotion]);
 
+  // These hooks MUST stay above the FAILED / shared-link early returns below.
+  // Skipping them on FAILED flipped hook order → React #300 → blank white Results
+  // (sess_dn9o2nrcpd49 / Brave).
+  const urlSearchFields = useMemo(() => {
+    const p = mergeDeepLinkParams(route.params as Record<string, unknown>);
+    return !!(p.origin?.trim() && p.destination?.trim() && p.departureDate?.trim());
+  }, [route.params]);
+
+  const onViewCheaperHub = useCallback(
+    (hub: string) => {
+      const opt = positioningOptions.find((o) => o.hubAirport === hub);
+      if (opt) setPositioningDetails(opt);
+    },
+    [positioningOptions],
+  );
+
+  const loadMoreResults = useCallback(async () => {
+    if (!sessionId || !resultsHasMore || loadingMoreResults) return;
+    setLoadingMoreResults(true);
+    try {
+      const matchParams =
+        sharedLinkHydrationRef.current || !storeParamsRef.current
+          ? undefined
+          : storeParamsRef.current;
+      const res = await getSearchSessionResults(sessionId, matchParams, {
+        offset: resultsNextOffsetRef.current,
+        limit: RESULTS_PAGE_SIZE,
+      });
+      searchActions.appendResults(res.results ?? []);
+      syncResultsPagination(res);
+    } catch {
+      searchActions.setError(t('search_failed'));
+    } finally {
+      setLoadingMoreResults(false);
+    }
+  }, [sessionId, resultsHasMore, loadingMoreResults, t, syncResultsPagination]);
+
   if (status === 'FAILED') {
     // Re-running must clear the dead sessionId from EVERY source the resolver
     // reads: the store (setSession above), the URL, and route.params (React
@@ -1430,10 +1467,6 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
   // poll of the URL's sessionId is in flight. That state must render as loading —
   // it used to fall through to "No flights found" for the few seconds before the
   // session resolved (or the expired-link screen appeared), which read as broken.
-  const urlSearchFields = useMemo(() => {
-    const p = mergeDeepLinkParams(route.params as Record<string, unknown>);
-    return !!(p.origin?.trim() && p.destination?.trim() && p.departureDate?.trim());
-  }, [route.params]);
   const awaitingFirstPoll = !!sessionId && status == null;
   const coldParamResultsUrl =
     !sessionId && urlSearchFields && results.length === 0 && status !== 'FAILED' && status !== 'COMPLETE';
@@ -1517,14 +1550,6 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
       </TouchableOpacity>
     ) : null;
 
-  const onViewCheaperHub = useCallback(
-    (hub: string) => {
-      const opt = positioningOptions.find((o) => o.hubAirport === hub);
-      if (opt) setPositioningDetails(opt);
-    },
-    [positioningOptions],
-  );
-
   const showCheaperCitiesInToolbar = breakpoint !== 'mobile';
 
   const cheaperCitiesToolbar =
@@ -1555,27 +1580,6 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
         onView={onViewCheaperHub}
       />
     ) : null;
-
-  const loadMoreResults = useCallback(async () => {
-    if (!sessionId || !resultsHasMore || loadingMoreResults) return;
-    setLoadingMoreResults(true);
-    try {
-      const matchParams =
-        sharedLinkHydrationRef.current || !storeParamsRef.current
-          ? undefined
-          : storeParamsRef.current;
-      const res = await getSearchSessionResults(sessionId, matchParams, {
-        offset: resultsNextOffsetRef.current,
-        limit: RESULTS_PAGE_SIZE,
-      });
-      searchActions.appendResults(res.results ?? []);
-      syncResultsPagination(res);
-    } catch {
-      searchActions.setError(t('search_failed'));
-    } finally {
-      setLoadingMoreResults(false);
-    }
-  }, [sessionId, resultsHasMore, loadingMoreResults, t, syncResultsPagination]);
 
   const resultsListFooter = (
     <View>

@@ -28,6 +28,9 @@ jobs:
       - name: Loading phrase tests
         run: npx --yes tsx src/components/search/searchLoadingPhrases.test.ts
         working-directory: frontend
+      - name: ResultsScreen hooks order (no hooks after FAILED return)
+        run: node scripts/check-results-hooks-order.mjs
+        working-directory: frontend
 
   verify-scripts:
     runs-on: ubuntu-latest
