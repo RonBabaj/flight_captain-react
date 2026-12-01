@@ -39,7 +39,9 @@ function countryMatchesQuery(country: CountryEntry, q: string, language: Languag
 function countryRank(country: CountryEntry, q: string, language: LanguageCode): number {
   const name = getCountryDisplayName(country, language);
   const ln = lower(name);
-  if (lower(country.code) === q) return 0;
+  // Exact ISO code match (e.g. "VI") must not outrank IATA prefixes like VIE/Vienna —
+  // that was how TLV→COUNTRY:VI (U.S. Virgin Islands) beat Vienna (sess_dn9o2nrcpd49).
+  if (lower(country.code) === q) return q.length <= 2 ? 3.5 : 0;
   if (ln === q) return 1;
   if (ln.startsWith(q)) return 2;
   if (ln.includes(q)) return 4;
@@ -61,9 +63,21 @@ function placeRank(item: AirportCityResult, q: string): number {
 }
 
 function typeOrder(type: AirportCityType): number {
-  if (type === 'COUNTRY') return 0;
-  if (type === 'CITY') return 1;
+  // Prefer city/airport over country when ranks tie (short IATA prefixes).
+  if (type === 'CITY') return 0;
+  if (type === 'AIRPORT') return 1;
   return 2;
+}
+
+/** True when a city/airport IATA (or id) starts with the typed query — conflicts with ISO country codes. */
+function hasIataPrefixConflict(query: string, language: LanguageCode): boolean {
+  const q = query.trim().toLowerCase();
+  if (q.length < 2) return false;
+  return searchPlacesLocal(query, PLACE_SEARCH_LIMIT, language).some((item) => {
+    if (item.type === 'COUNTRY') return false;
+    const code = lower(item.airportCode || item.cityCode || item.id);
+    return code.startsWith(q) && code.length >= 3;
+  });
 }
 
 export function countryToPlaceResult(country: CountryEntry, language: LanguageCode): AirportCityResult {
@@ -169,7 +183,13 @@ export function resolvePlaceQuery(
   }
 
   if (/^[A-Za-z]{3}$/.test(raw) && getAirportEntry(upper)) return upper;
-  if (/^[A-Za-z]{2}$/.test(raw) && getCountryEntry(upper)) return makeCountryDestination(upper);
+  // Bare ISO country codes (VI, AT, …) are ambiguous with IATA prefixes (VIE, ATH).
+  // Do not auto-commit COUNTRY:XX on blur/search when a city/airport also matches —
+  // require an explicit autocomplete pick (or a full country name).
+  if (/^[A-Za-z]{2}$/.test(raw) && getCountryEntry(upper)) {
+    if (hasIataPrefixConflict(raw, language)) return null;
+    return makeCountryDestination(upper);
+  }
 
   const qLower = raw.toLowerCase();
   const results = searchPlacesLocal(raw, PLACE_SEARCH_LIMIT, language);

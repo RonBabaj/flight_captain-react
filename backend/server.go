@@ -831,6 +831,22 @@ func handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// COUNTRY:XX must expand to at least one airport — empty fan-out used to create
+	// FAILED sessions with GF2 "invalid origin or destination" (e.g. COUNTRY:VI).
+	for _, label := range []struct{ field, code string }{
+		{"origin", req.Origin},
+		{"destination", req.Destination},
+	} {
+		if !strings.HasPrefix(label.code, "COUNTRY:") {
+			continue
+		}
+		if len(search.ExpandSearchDestinations(label.code)) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": fmt.Sprintf("unsupported %s: no searchable airports for %s", label.field, label.code),
+			})
+			return
+		}
+	}
 
 	if flightProviderRegistry == nil || !flightProviderRegistry.HasAny() {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "flight search backend not configured"})
