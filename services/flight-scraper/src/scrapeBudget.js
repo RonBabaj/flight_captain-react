@@ -30,11 +30,15 @@ function siteTimeBudgetMs(site, remainingMs, sitesLeft, opts = {}) {
   const share = Math.floor(remainingMs / left);
   let cap = siteEnvCapMs(site);
   if (opts.skyscannerPxCooldown && site === 'skyscanner') {
-    const pxCap = Math.min(
-      Math.max(Number(process.env.SCRAPER_SKY_COOLDOWN_MAX_MS || 90_000) || 90_000, 45_000),
-      180_000,
+    // PX-hot path used to SHRINK Sky to 90s — that is the opposite of what we need.
+    // Hold + card hydrate regularly needs 150–220s; the 90s race returned
+    // "site time budget exceeded" to the UI while the orphaned scrape later found offers.
+    // Sky-only tests never set skyscannerPxCooldown (needs kiwi+sky), so they looked fine.
+    const pxBudget = Math.min(
+      Math.max(Number(process.env.SCRAPER_SKY_COOLDOWN_MAX_MS || 210_000) || 210_000, 150_000),
+      300_000,
     );
-    cap = Math.min(cap, pxCap);
+    cap = Math.max(cap, pxBudget);
   }
   return Math.max(15_000, Math.min(share, cap));
 }
