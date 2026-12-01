@@ -630,7 +630,12 @@ func (p *OtaScraperProvider) ResolvePartners(ctx context.Context, req OtaPartner
 	var out []OtaResolvedPartner
 	for _, partner := range parsed.Partners {
 		u := strings.TrimSpace(partner.URL)
-		if u == "" || !isLikelyPartnerCheckoutURL(u) {
+		if u == "" {
+			continue
+		}
+		// Seller checkout OR a Skyscanner transport_deeplink with itinerary
+		// (Continue opens that redirect into the booking stage).
+		if !isLikelyPartnerCheckoutURL(u) && !IsValidSkyscannerDeeplink(u) {
 			continue
 		}
 		out = append(out, OtaResolvedPartner{

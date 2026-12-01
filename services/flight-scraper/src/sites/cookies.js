@@ -5,16 +5,23 @@ const ACCEPT_SELECTORS = [
   '#onetrust-accept-btn-handler',
   '[id*="accept" i][role="button"]',
   'button[aria-label*="Accept" i]',
+  'button[aria-label*="Accepter" i]',
+  '[class*="ConsentBanner"] button',
+  '#modal-container [class*="ConsentBanner"] button',
 ];
 // Any button inside a known consent dialog, only when no accept button matched.
-const DIALOG_SELECTORS = ['[data-testid="cookie-policy-manage-dialog"] button', '[data-test="CookiesPopup"] button'];
+const DIALOG_SELECTORS = [
+  '[data-testid="cookie-policy-manage-dialog"] button',
+  '[data-test="CookiesPopup"] button',
+];
 
 /**
  * Best-effort dismiss cookie / privacy overlays so search UI can load.
  * Finds the button in one page round trip; probing selectors one by one cost ~5s per load.
+ * FR Skyscanner shows ConsentBanner_consent-banner which blocks Voir/Select clicks → partners=0.
  */
 async function dismissCookieBanners(page) {
-  for (let round = 0; round < 2; round++) {
+  for (let round = 0; round < 3; round++) {
     let handle;
     try {
       handle = await page.evaluateHandle(
@@ -30,21 +37,32 @@ async function dismissCookieBanners(page) {
             }
             return null;
           };
-          const label = /^(accept|accepter|tout accepter|i agree|agree|ok)\b/i;
+          const label =
+            /^(accept|accepter|j['’]accepte|tout accepter|accept all|i agree|agree|ok|got it|compris)\b/i;
           const byLabel = () => {
             for (const el of document.querySelectorAll('button, [role="button"]')) {
               if (visible(el) && label.test((el.textContent || '').trim())) return el;
             }
             return null;
           };
+          // Prefer primary CTA inside consent banner when multiple buttons exist.
+          const banner = document.querySelector(
+            '[class*="ConsentBanner"], #modal-container [class*="consent" i]',
+          );
+          if (banner) {
+            const btns = [...banner.querySelectorAll('button, [role="button"]')].filter(visible);
+            const preferred = btns.find((b) => label.test((b.textContent || '').trim()));
+            if (preferred) return preferred;
+            if (btns.length) return btns[btns.length - 1];
+          }
           return first(accept) || byLabel() || first(dialog);
         },
         [ACCEPT_SELECTORS, DIALOG_SELECTORS],
       );
       const el = handle.asElement();
       if (!el) return;
-      await el.click({ timeout: 3000 });
-      await page.waitForTimeout(500);
+      await el.click({ timeout: 3000, force: true });
+      await page.waitForTimeout(600);
     } catch {
       return;
     } finally {

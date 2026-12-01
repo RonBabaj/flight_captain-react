@@ -2212,6 +2212,18 @@ func isLikelyPartnerCheckoutURL(u string) bool {
 	if isOtaResultsListingURL(s) {
 		return false
 	}
+	// Sky CDN / consent / bot telemetry often rides the same network capture as Select.
+	if strings.Contains(s, "skyscnr.com") ||
+		strings.Contains(s, "ketchcdn.com") ||
+		strings.Contains(s, "px-cloud.net") ||
+		strings.Contains(s, "perimeterx.net") ||
+		strings.Contains(s, "newrelic.com") {
+		return false
+	}
+	if strings.Contains(s, ".css") || strings.Contains(s, ".js?") || strings.HasSuffix(s, ".js") ||
+		strings.Contains(s, ".woff") || strings.Contains(s, ".png") {
+		return false
+	}
 	return true
 }
 

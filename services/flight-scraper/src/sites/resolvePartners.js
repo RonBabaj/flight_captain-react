@@ -5,7 +5,7 @@
  * same role as GF2 getBookingDetails → getBookingURL.
  */
 
-const { withPage, runWithRetries, gotoAndSettle } = require('./shared');
+const { withPage, runWithRetries, gotoAndSettle, dismissCookieBanners } = require('./shared');
 const { pageLooksBlocked } = require('../browser/botWall');
 const { skyscannerUrl, preferUsCulture, trySolvePerimeterX, ensureDatedResultsUrl, parsePriceText } = require('./skyscanner');
 const { kiwiSearchUrl, ensureKiwiResultsUrl } = require('./kiwi');
@@ -14,6 +14,12 @@ const { noteSkyscannerBlocked } = require('../warm');
 const META_HOST_RE =
   /(^|\.)(skyscanner\.|google\.|gstatic\.|kayak\.|momondo\.|cheapflights\.)/i;
 
+/** Telemetry / CDN / bot hosts that appear on every Sky navigation — never checkout. */
+const NOISE_HOST_RE =
+  /(^|\.)(skyscnr\.com|ketchcdn\.com|px-cloud\.net|perimeterx\.net|newrelic\.com|nr-data\.net|google-analytics\.com|googletagmanager\.com|doubleclick\.net|facebook\.net|hotjar\.com|sentry\.io|cloudflareinsights\.com|onetrust\.com|cookielaw\.org)/i;
+
+const STATIC_PATH_RE = /\.(?:css|js|mjs|map|woff2?|ttf|eot|png|jpe?g|gif|svg|ico|webp)(?:$|\?)/i;
+
 function isMetaHost(hostname) {
   const h = String(hostname || '')
     .toLowerCase()
@@ -21,16 +27,51 @@ function isMetaHost(hostname) {
   return META_HOST_RE.test(h) || h.includes('skyscanner.');
 }
 
+function isNoiseHost(hostname) {
+  const h = String(hostname || '')
+    .toLowerCase()
+    .replace(/^www\./, '');
+  return NOISE_HOST_RE.test(h) || h.endsWith('.skyscnr.com');
+}
+
+/**
+ * Skyscanner transport_deeplink with an itinerary token is a real booking handoff
+ * (opens the seller booking stage). Listing pages without itinerary are not.
+ */
+function isValidSkyscannerDeeplink(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    if (!/skyscanner\./i.test(u.hostname)) return false;
+    const path = u.pathname.toLowerCase();
+    if (!path.includes('transport_deeplink') && !path.includes('/deeplink/')) return false;
+    const itin =
+      u.searchParams.get('itinerary') ||
+      u.searchParams.get('itineraryid') ||
+      u.searchParams.get('itineraryId') ||
+      '';
+    return String(itin).trim().length >= 2;
+  } catch {
+    return false;
+  }
+}
+
 function isPartnerCheckoutURL(raw) {
   try {
     const u = new URL(String(raw || '').trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    // Valid Sky deeplink counts even though the host is a meta aggregator.
+    if (isValidSkyscannerDeeplink(u.href)) return true;
     if (isMetaHost(u.hostname)) return false;
+    if (isNoiseHost(u.hostname)) return false;
     const path = u.pathname.toLowerCase();
+    if (STATIC_PATH_RE.test(path) || STATIC_PATH_RE.test(u.href)) return false;
     // Kiwi results listing is not checkout.
     if (/kiwi\.com$/i.test(u.hostname.replace(/^www\./, '')) && /\/search\/results\//i.test(path)) {
       return false;
     }
+    // Prefer paths that look like booking / deeplink / checkout handoffs.
+    // Plain marketing homepages without a path are too weak to count as "Select".
+    if (path === '/' || path === '') return false;
     return true;
   } catch {
     return false;
@@ -141,6 +182,20 @@ async function peekRedirectTarget(page, href, timeoutMs = 12000) {
     /* ignore */
   } finally {
     page.off('request', onReq);
+  }
+  // Popup may be blocked — follow Location headers with the page's request context.
+  if (!found) {
+    try {
+      const resp = await page.context().request.get(href, {
+        maxRedirects: 8,
+        timeout: Math.min(10000, timeoutMs),
+        failOnStatusCode: false,
+      });
+      const finalUrl = resp.url();
+      if (isPartnerCheckoutURL(finalUrl)) found = finalUrl;
+    } catch {
+      /* ignore */
+    }
   }
   return found;
 }
@@ -269,13 +324,23 @@ async function clickMatchingSkyscannerCard(page, want) {
   const target = page.locator('[data-flyfix-resolve-target="1"]').first();
   try {
     await target.scrollIntoViewIfNeeded({ timeout: 3000 });
-    await target.click({ timeout: 5000 });
-    await page.waitForTimeout(1200);
+    // Prefer the in-card Voir/Select CTA (FR listing uses "Voir").
+    const inCardCta = target
+      .locator(
+        'button:text-is("Voir"), a:text-is("Voir"), button:text-is("Select"), a:text-is("Select"), button:text-is("Continuer"), button:text-is("Sélectionner"), button:text-is("Choisir"), [data-testid="cta-button-container"] button',
+      )
+      .first();
+    if ((await inCardCta.count().catch(() => 0)) > 0) {
+      await inCardCta.click({ timeout: 5000, force: true });
+    } else {
+      await target.click({ timeout: 5000, force: true });
+    }
+    await page.waitForTimeout(1500);
     return true;
   } catch {
     try {
       await target.click({ timeout: 5000, force: true });
-      await page.waitForTimeout(1200);
+      await page.waitForTimeout(1500);
       return true;
     } catch {
       return false;
@@ -289,12 +354,22 @@ async function waitForBookingPanel(page) {
     '[data-testid*="BookingPanel"]',
     '[data-testid*="agent"]',
     '[data-testid*="provider"]',
+    'a[href*="transport_deeplink"]',
+    'a[href*="/deeplink/"]',
     'button:has-text("Select")',
     'a:has-text("Select")',
     'button:has-text("Book")',
     'a:has-text("Book")',
     'button:has-text("Continuer")',
     'a:has-text("Continuer")',
+    'button:has-text("Sélectionner")',
+    'a:has-text("Sélectionner")',
+    'button:has-text("Choisir")',
+    'a:has-text("Choisir")',
+    'button:has-text("Voir")',
+    'a:has-text("Voir")',
+    'button:has-text("Aller")',
+    'a:has-text("Aller")',
   ];
   for (const sel of sels) {
     try {
@@ -306,6 +381,43 @@ async function waitForBookingPanel(page) {
   }
   await page.waitForTimeout(1500);
   return true;
+}
+
+// Exact CTA labels only — never match filter "Tout sélectionner".
+const SKY_CTA_LOCATOR = [
+  'a[href*="transport_deeplink"]',
+  'a[href*="/deeplink/"]',
+  'a[data-testid="inlineplus-link"]',
+  'button:text-is("Select")',
+  'a:text-is("Select")',
+  'button:text-is("Book")',
+  'a:text-is("Book")',
+  'button:text-is("Continuer")',
+  'a:text-is("Continuer")',
+  'button:text-is("Sélectionner")',
+  'a:text-is("Sélectionner")',
+  'button:text-is("Choisir")',
+  'a:text-is("Choisir")',
+  'button:text-is("Voir")',
+  'a:text-is("Voir")',
+  'button:text-is("Aller")',
+  'a:text-is("Aller")',
+].join(', ');
+
+async function harvestSkyscannerDeeplinks(page) {
+  try {
+    return await page.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          'a[href*="transport_deeplink"], a[href*="/deeplink/"], a[data-testid="inlineplus-link"]',
+        ),
+      ]
+        .map((a) => a.href)
+        .filter(Boolean),
+    );
+  } catch {
+    return [];
+  }
 }
 
 async function resolveSkyscannerPartners(req, config) {
@@ -322,7 +434,11 @@ async function resolveSkyscannerPartners(req, config) {
   };
 
   return runWithRetries(config.headless, 'skyscanner-resolve', async () => {
-    const partners = await withPage(config.headless, async (page) => {
+    // Reuse the warmed Skyscanner CDP tab (preferReuse). Fresh tabs hit captcha-v2
+    // and return partners=0 even when scrape just found offers on the same Chrome.
+    const partners = await withPage(
+      config.headless,
+      async (page) => {
       if (!/\.fr$/i.test(preferFr)) {
         await preferUsCulture(page);
       }
@@ -332,12 +448,16 @@ async function resolveSkyscannerPartners(req, config) {
         try {
           const u = request.url();
           addPartner(partnerMap, u, want.price);
-          // Meta redirectors are not checkout — stash for peek after the panel opens.
+          // Meta redirectors — stash for peek; valid itinerary deeplinks also count now.
           if (
             (/\/transport_deeplink\//i.test(u) || /\/deeplink\//i.test(u) || /redirect/i.test(u)) &&
             /skyscanner\./i.test(u)
           ) {
-            deeplinkSeen.add(u.split('#')[0]);
+            const clean = u.split('#')[0];
+            deeplinkSeen.add(clean);
+            if (isValidSkyscannerDeeplink(clean)) {
+              addPartner(partnerMap, clean, want.price, 'skyscanner');
+            }
           }
         } catch {
           /* ignore */
@@ -345,35 +465,99 @@ async function resolveSkyscannerPartners(req, config) {
       };
       page.on('request', onReq);
 
-      try {
-        await gotoAndSettle(page, url, config);
-      } catch {
-        /* captcha may interrupt */
-      }
-      for (let i = 0; i < 2; i++) {
-        if (!/captcha-v2/i.test(page.url()) && !(await pageLooksBlocked(page))) break;
-        const solved = await trySolvePerimeterX(page);
-        if (solved) break;
-        await page.waitForTimeout(800);
-      }
-      if ((await pageLooksBlocked(page)) || /captcha-v2/i.test(page.url())) {
-        noteSkyscannerBlocked();
-        page.off('request', onReq);
-        return [];
-      }
-      await ensureDatedResultsUrl(page, req, config);
-      if ((await pageLooksBlocked(page)) || /captcha-v2/i.test(page.url())) {
-        noteSkyscannerBlocked();
-        page.off('request', onReq);
-        return [];
+      const alreadyOnListing = (() => {
+        try {
+          const cur = page.url();
+          if (/captcha-v2|px-cloud|sttc\/px/i.test(cur)) return false;
+          // Same route results page from the scrape we just finished — avoid reload
+          // that re-arms consent / delays inline deeplinks.
+          const wantPath = (() => {
+            try {
+              return new URL(url).pathname.replace(/\/+$/, '');
+            } catch {
+              return '';
+            }
+          })();
+          const curPath = (() => {
+            try {
+              return new URL(cur).pathname.replace(/\/+$/, '');
+            } catch {
+              return '';
+            }
+          })();
+          return Boolean(wantPath && curPath && curPath === wantPath);
+        } catch {
+          return false;
+        }
+      })();
+
+      if (!alreadyOnListing) {
+        try {
+          await gotoAndSettle(page, url, config);
+        } catch {
+          /* captcha may interrupt */
+        }
+        for (let i = 0; i < 4; i++) {
+          if (!/captcha-v2/i.test(page.url()) && !(await pageLooksBlocked(page))) break;
+          const solved = await trySolvePerimeterX(page);
+          if (solved) break;
+          await page.waitForTimeout(1200);
+        }
+        if ((await pageLooksBlocked(page)) || /captcha-v2/i.test(page.url())) {
+          noteSkyscannerBlocked();
+          page.off('request', onReq);
+          return [];
+        }
+        await ensureDatedResultsUrl(page, req, config);
+        if ((await pageLooksBlocked(page)) || /captcha-v2/i.test(page.url())) {
+          noteSkyscannerBlocked();
+          page.off('request', onReq);
+          return [];
+        }
+      } else {
+        console.log('[flight-scraper] sky-resolve reusing listing tab without reload');
       }
 
       try {
         await page.waitForSelector('[data-testid="ticket"], [data-testid="itinerary-card"]', {
-          timeout: 12000,
+          timeout: 25000,
         });
       } catch {
         /* continue */
+      }
+
+      // FR consent banner blocks Voir/Select — dismiss before any clicks.
+      try {
+        await dismissCookieBanners(page);
+      } catch {
+        /* ignore */
+      }
+
+      // Wait briefly for sponsored inline deeplinks (they trail ticket cards).
+      try {
+        await page.waitForSelector(
+          'a[href*="transport_deeplink"], a[data-testid="inlineplus-link"]',
+          { timeout: 8000 },
+        );
+      } catch {
+        /* may be absent */
+      }
+
+      // Listing pages already expose sponsored transport_deeplink anchors with itinerary.
+      // Harvest them before requiring a panel click (consent banner often blocks Voir).
+      for (const href of await harvestSkyscannerDeeplinks(page)) {
+        if (isValidSkyscannerDeeplink(href)) {
+          addPartner(partnerMap, href, want.price, 'skyscanner');
+          deeplinkSeen.add(href.split('#')[0]);
+        }
+      }
+      // Booking-stage handoff already in hand — skip fragile Voir/Select clicks.
+      if (partnerMap.size) {
+        console.log(
+          `[flight-scraper] sky-resolve harvested ${partnerMap.size} listing deeplink(s) without panel click`,
+        );
+        page.off('request', onReq);
+        return [...partnerMap.values()];
       }
 
       const clicked = await clickMatchingSkyscannerCard(page, want);
@@ -419,9 +603,7 @@ async function resolveSkyscannerPartners(req, config) {
       }
 
       // Click a few Select CTAs and capture popups / navigations.
-      const cta = page.locator(
-        'a:has-text("Select"), button:has-text("Select"), a:has-text("Book"), button:has-text("Book"), a:has-text("Continuer"), button:has-text("Continuer")',
-      );
+      const cta = page.locator(SKY_CTA_LOCATOR);
       const n = Math.min(await cta.count().catch(() => 0), 4);
       for (let i = 0; i < n; i++) {
         try {
@@ -457,9 +639,13 @@ async function resolveSkyscannerPartners(req, config) {
       }
 
       // Peek up to a few captured Skyscanner redirectors into real seller hosts.
+      // If peek fails, a valid itinerary deeplink itself is still a bookable handoff.
       let peeked = 0;
       for (const deeplink of deeplinkSeen) {
-        if (peeked >= 4 || partnerMap.size >= 3) break;
+        if (isValidSkyscannerDeeplink(deeplink)) {
+          addPartner(partnerMap, deeplink, want.price, 'skyscanner');
+        }
+        if (peeked >= 4 || partnerMap.size >= 5) break;
         try {
           const finalUrl = await peekRedirectTarget(page, deeplink, 10000);
           if (finalUrl) {
@@ -471,9 +657,18 @@ async function resolveSkyscannerPartners(req, config) {
         }
       }
 
+      // Re-harvest after panel / CTA clicks (new deeplinks often appear then).
+      for (const href of await harvestSkyscannerDeeplinks(page)) {
+        if (isValidSkyscannerDeeplink(href)) {
+          addPartner(partnerMap, href, want.price, 'skyscanner');
+        }
+      }
+
       page.off('request', onReq);
       return [...partnerMap.values()];
-    });
+      },
+      { site: 'skyscanner', preferReuse: true },
+    );
 
     if (!partners.length) {
       return { partners: [], error: 'no skyscanner partner checkouts resolved' };
@@ -566,7 +761,9 @@ async function resolveKiwiPartners(req, config) {
   };
 
   return runWithRetries(config.headless, 'kiwi-resolve', async () => {
-    const partners = await withPage(config.headless, async (page) => {
+    const partners = await withPage(
+      config.headless,
+      async (page) => {
       const partnerMap = collectPartnerMap();
       const onReq = (request) => {
         try {
@@ -622,7 +819,9 @@ async function resolveKiwiPartners(req, config) {
 
       page.off('request', onReq);
       return [...partnerMap.values()];
-    });
+      },
+      { site: 'kiwi', preferReuse: true },
+    );
 
     if (!partners.length) {
       return { partners: [], error: 'no kiwi partner checkouts resolved' };

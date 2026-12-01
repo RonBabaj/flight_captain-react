@@ -200,6 +200,69 @@ async function waitForSkyCards(page, config, opts = {}) {
   return { ok: false };
 }
 
+async function readPageTransportDeeplinks(page) {
+  try {
+    return await page.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          'a[href*="transport_deeplink"], a[href*="/deeplink/"], a[data-testid="inlineplus-link"]',
+        ),
+      ]
+        .map((a) => a.href)
+        .filter(Boolean),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function deeplinkTicketPrice(url) {
+  try {
+    const u = new URL(String(url || ''));
+    const raw = u.searchParams.get('ticket_price') || u.searchParams.get('price') || '';
+    const n = parseFloat(String(raw).replace(',', '.'));
+    return n > 0 && n < 50000 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function pickDeeplinkForPrice(deeplinks, price) {
+  const list = (Array.isArray(deeplinks) ? deeplinks : []).filter((h) =>
+    /transport_deeplink|\/deeplink\//i.test(h),
+  );
+  if (!list.length) return '';
+  const withItin = list.filter((h) => {
+    try {
+      const u = new URL(h);
+      const itin =
+        u.searchParams.get('itinerary') ||
+        u.searchParams.get('itineraryid') ||
+        u.searchParams.get('itineraryId') ||
+        '';
+      return String(itin).trim().length >= 2;
+    } catch {
+      return false;
+    }
+  });
+  const pool = withItin.length ? withItin : list;
+  const want = Number(price) || 0;
+  if (!(want > 0)) return pool[0];
+  let best = '';
+  let bestDelta = Infinity;
+  for (const h of pool) {
+    const dp = deeplinkTicketPrice(h);
+    if (!(dp > 0)) continue;
+    const d = Math.abs(dp - want);
+    if (d < bestDelta) {
+      bestDelta = d;
+      best = h;
+    }
+  }
+  if (best && bestDelta <= 30) return best;
+  return pool[0];
+}
+
 async function readDomCardRows(page) {
   try {
     return await page.evaluate(() => {
@@ -302,7 +365,7 @@ function clocksFromDomRow(row, req) {
   return fromTimes || fromText;
 }
 
-function offersFromDomRows(dom, req, url, config) {
+function offersFromDomRows(dom, req, url, config, pageDeeplinks = []) {
   const fromDom = [];
   const seenDom = new Set();
   for (const row of dom) {
@@ -324,13 +387,20 @@ function offersFromDomRows(dom, req, url, config) {
     const key = `${price}|${segments.map((s) => `${s.leg}:${s.departureTime}:${s.arrivalTime}`).join('|')}`;
     if (seenDom.has(key)) continue;
     seenDom.add(key);
+    // Prefer card href deeplink; else page-level inlineplus transport_deeplink with itinerary
+    // (Continue opens booking stage — listing URL alone is not bookable).
+    const bookingUrl =
+      pickSessionBookingUrl(row.hrefs) ||
+      pickDeeplinkForPrice(pageDeeplinks, price) ||
+      row.link ||
+      url;
     fromDom.push(
       offerTemplate({
         origin: req.origin,
         destination: req.destination,
         price,
         currency: req.currency || 'EUR',
-        bookingUrl: pickSessionBookingUrl(row.hrefs) || row.link || url,
+        bookingUrl,
         segments,
       }),
     );
@@ -508,7 +578,29 @@ async function scrapeSkyscanner(req, config) {
             return { ok: true };
           }
           sawPxThisScrape = true;
-          const recovered = await recoverSkyCaptcha(page, { hasCards: cardsReady });
+          // Press-and-hold can burn minutes per attempt when PX never clears — cap it
+          // so scrape/resolve return instead of hanging the CDP lock forever.
+          const recoverBudgetMs = Math.min(
+            Math.max(Number(process.env.SCRAPER_PX_RECOVER_BUDGET_MS || 55000) || 55000, 12000),
+            120_000,
+          );
+          let recovered = { cleared: false, usable: false, hasCards: false, soft: false, hard: true };
+          try {
+            recovered = await Promise.race([
+              recoverSkyCaptcha(page, { hasCards: cardsReady }),
+              new Promise((resolve) =>
+                setTimeout(
+                  () => resolve({ cleared: false, usable: false, hasCards: false, soft: false, hard: true, timedOut: true }),
+                  recoverBudgetMs,
+                ),
+              ),
+            ]);
+            if (recovered.timedOut) {
+              console.log(`[flight-scraper] sky PX recover budgetMs=${recoverBudgetMs} timed out`);
+            }
+          } catch (err) {
+            console.log(`[flight-scraper] sky PX recover error: ${String(err.message || err).slice(0, 120)}`);
+          }
           if (recovered.cleared || recovered.usable) {
             console.log(
               `[flight-scraper] sky PX recover cleared=${recovered.cleared} usable=${recovered.usable} cards=${recovered.hasCards}`,
@@ -551,10 +643,25 @@ async function scrapeSkyscanner(req, config) {
         };
 
         const scrapeDomNow = async (reason) => {
+          // Inlineplus deeplinks trail ticket cards by a beat — wait briefly.
+          try {
+            await page.waitForSelector(
+              'a[href*="transport_deeplink"], a[data-testid="inlineplus-link"]',
+              { timeout: 5000 },
+            );
+          } catch {
+            /* optional */
+          }
           const rows = await readDomCardRows(page);
-          const fromDom = offersFromDomRows(rows, req, url, config);
+          const pageDeeplinks = await readPageTransportDeeplinks(page);
+          const fromDom = offersFromDomRows(rows, req, url, config, pageDeeplinks);
           if (fromDom.length) {
-            console.log(`[flight-scraper] sky DOM offers=${fromDom.length} (${reason})`);
+            const withDeeplink = fromDom.filter((o) =>
+              /transport_deeplink|\/deeplink\//i.test(o.bookingUrl || ''),
+            ).length;
+            console.log(
+              `[flight-scraper] sky DOM offers=${fromDom.length} deeplinks=${pageDeeplinks.length}->${withDeeplink} (${reason})`,
+            );
             endedOnWall = false;
             return fromDom;
           }
@@ -638,13 +745,8 @@ async function scrapeSkyscanner(req, config) {
         if (overSkyBudget() && !(await cardsReady())) return [];
 
         // Cards on screen → scrape them. Do not wait for unified JSON.
-        let domRows = await readDomCardRows(page);
-        let fromDom = offersFromDomRows(domRows, req, url, config);
-        if (fromDom.length) {
-          console.log(`[flight-scraper] sky DOM offers=${fromDom.length}`);
-          endedOnWall = false;
-          return fromDom;
-        }
+        let fromDom = await scrapeDomNow('cards-ready');
+        if (fromDom) return fromDom;
         let found = parsedWithReturn();
         if (found.length) {
           endedOnWall = false;
@@ -674,12 +776,8 @@ async function scrapeSkyscanner(req, config) {
               await waitForSkyCards(page, config, { afterPx: true });
             }
           }
-          domRows = await readDomCardRows(page);
-          fromDom = offersFromDomRows(domRows, req, url, config);
-          if (fromDom.length) {
-            endedOnWall = false;
-            return fromDom;
-          }
+          fromDom = await scrapeDomNow('post-mid-search-wall');
+          if (fromDom) return fromDom;
           found = parsedWithReturn();
           if (found.length) {
             endedOnWall = false;
@@ -704,12 +802,8 @@ async function scrapeSkyscanner(req, config) {
         await page.evaluate(() => window.scrollBy(0, 800)).catch(() => {});
         await page.waitForTimeout(400);
 
-        domRows = await readDomCardRows(page);
-        fromDom = offersFromDomRows(domRows, req, url, config);
-        if (fromDom.length) {
-          endedOnWall = false;
-          return fromDom;
-        }
+        fromDom = await scrapeDomNow('after-scroll');
+        if (fromDom) return fromDom;
         found = parsedWithReturn();
         if (found.length) {
           endedOnWall = false;
