@@ -41,7 +41,7 @@ module.exports = {
   cdpUrl: parseCdpUrls()[0] || '',
   display: (process.env.DISPLAY || '').trim(),
   chromeExecutable: (process.env.CHROME_EXECUTABLE_PATH || '').trim(),
-  // 1 retry for transient CDP flaps; empty/bot walls do not burn a second full scrape.
+  // Default 2: transient CDP flaps + one fresh-tab retry after Skyscanner PerimeterX.
   sessionRetries: Math.min(Math.max(Number(process.env.SCRAPER_SESSION_RETRIES || 2), 1), 5),
   browserEngine: (process.env.SCRAPER_BROWSER || 'chromium').trim().toLowerCase(),
   storageDir: (process.env.SCRAPER_STORAGE_DIR || '').trim(),
