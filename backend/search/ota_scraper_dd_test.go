@@ -190,3 +190,50 @@ func TestOtaScrapeHasIncompleteSites(t *testing.T) {
 		t.Fatal("non-retriable empty site should not block cache")
 	}
 }
+
+func TestFlattenOtaScraperResponse_dropsOutboundOnlyRT(t *testing.T) {
+	req := SearchRequest{
+		Origin: "TLV", Destination: "VIE",
+		DepartureDate: "2026-12-19", ReturnDate: "2026-12-26",
+		Adults: 1, Currency: "USD",
+	}
+	resp := otaScraperSearchResponse{
+		Sites: []otaScraperSiteResult{{
+			Site: "skyscanner",
+			Offers: []map[string]interface{}{
+				{
+					"price": 349, "currency": "USD",
+					"segments": []interface{}{
+						map[string]interface{}{
+							"leg": "outbound", "fromCode": "TLV", "toCode": "VIE",
+							"departureTime": "2026-12-19T03:55:00Z", "arrivalTime": "2026-12-19T07:40:00Z",
+							"airlineCode": "OS",
+						},
+					},
+				},
+				{
+					"price": 300, "currency": "USD",
+					"segments": []interface{}{
+						map[string]interface{}{
+							"leg": "outbound", "fromCode": "TLV", "toCode": "VIE",
+							"departureTime": "2026-12-19T13:40:00Z", "arrivalTime": "2026-12-19T17:25:00Z",
+							"airlineCode": "OS",
+						},
+						map[string]interface{}{
+							"leg": "inbound", "fromCode": "VIE", "toCode": "TLV",
+							"departureTime": "2026-12-26T09:20:00Z", "arrivalTime": "2026-12-26T12:45:00Z",
+							"airlineCode": "OS",
+						},
+					},
+				},
+			},
+		}},
+	}
+	got := flattenOtaScraperResponse(resp, req)
+	if len(got) != 1 {
+		t.Fatalf("want 1 complete RT offer, got %d", len(got))
+	}
+	if len(got[0].Legs) != 2 {
+		t.Fatalf("want 2 legs, got %d", len(got[0].Legs))
+	}
+}
