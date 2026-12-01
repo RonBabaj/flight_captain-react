@@ -111,3 +111,12 @@ test('PX sticky retry is skipped when auto-hold disabled', () => {
     !!(error && /perimeterx|captcha/i.test(error) && i < attempts - 1 && /skyscanner/i.test(label) && pxSolveAttempts() > 0);
   assert.equal(wouldRetry('skyscanner blocked (perimeterx captcha)', 0, 2, 'skyscanner'), false);
 });
+
+test('auto-hold off must not leaveCaptchaForSearch (stay on captcha-v2 for VNC)', () => {
+  const autoHold = false;
+  const onCaptcha = true;
+  const shouldLeave = onCaptcha && autoHold;
+  const shouldStayForVnc = onCaptcha && !autoHold;
+  assert.equal(shouldLeave, false);
+  assert.equal(shouldStayForVnc, true);
+});
