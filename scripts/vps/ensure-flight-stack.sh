@@ -51,11 +51,19 @@ log "docker compose (api, scraper, frontend)"
 docker compose up -d flyfix-api flight-scraper flyfix-frontend 2>/dev/null || docker compose up -d
 
 # Best-effort smoke (do not fail the unit if one check flakes)
-if curl -sf --max-time 5 -x "http://127.0.0.1:${FLIGHT_CHROME_PROXY_LOCAL_PORT:-18118}" \
-  https://api.ipify.org?format=json >/dev/null 2>&1; then
-  log "OK: residential proxy egress"
+if [ -n "${SCRAPER_PROXY_URL:-}" ]; then
+  if curl -sf --max-time 5 -x "http://127.0.0.1:${FLIGHT_CHROME_PROXY_LOCAL_PORT:-18118}" \
+    https://api.ipify.org?format=json >/dev/null 2>&1; then
+    log "OK: residential proxy egress"
+  else
+    log "WARN: proxy loopback check failed (SCRAPER_PROXY_URL / forwarder)"
+  fi
 else
-  log "WARN: proxy loopback check failed (SCRAPER_PROXY_URL / forwarder)"
+  if curl -sf --max-time 5 https://api.ipify.org?format=json >/dev/null 2>&1; then
+    log "OK: direct egress (SCRAPER_PROXY_URL unset — residential proxy disabled)"
+  else
+    log "WARN: direct egress check failed"
+  fi
 fi
 
 PROXY_GW="$(docker network inspect proxy --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2>/dev/null || true)"

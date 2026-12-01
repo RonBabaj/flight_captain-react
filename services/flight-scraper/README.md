@@ -41,7 +41,7 @@ Optional:
 - `SCRAPER_ALLOW_INSECURE=1` — local-only: allow empty token
 - `SCRAPER_WARM_ON_START=1` — enable cookie warm loop
 - `SCRAPER_SESSION_RETRIES=3`
-- `SCRAPER_PROXY_URL` — only if you need a different egress IP
+- `SCRAPER_PROXY_URL` — optional residential proxy; **leave empty for direct egress** (default on VPS when ipRoyal/etc. is disabled)
 - `SCRAPER_PX_SOLVE_ATTEMPTS` / `SCRAPER_PX_HOLD_MS` — PerimeterX press-and-hold retries (default 3 / 5200ms)
 - `SCRAPER_SKY_WARM_COOLDOWN_MS` — pause Skyscanner homepage warm after a block (default 2h)
 - `SCRAPER_ALL_MAX_MS` — total wall clock for serial CDP multisite (default 8m, max 12m)
@@ -54,19 +54,22 @@ Skyscanner often serves **PerimeterX** (`/sttc/px/captcha-v2/`) to datacenter IP
 
 **Improve scrape reliability (highest impact first):**
 
-1. **Residential egress** — see [Residential EU proxy](#residential-eu-proxy) below (required on VPS CDP; container `SCRAPER_PROXY_URL` alone does nothing today).
-2. **Warm the shared Chrome profile** — `SCRAPER_WARM_ON_START=1` (periodic **Kiwi only** by default; set `SCRAPER_WARM_LOOP_SKY=1` only if you accept more idle PX). Real searches hit Skyscanner; avoid background Sky deep-links when you are not on VNC.
-3. **One manual pass on the captcha** — VNC/`DISPLAY :99` on the VPS: open the same flight Chrome profile (`scripts/vps/ensure-flight-chrome.sh`), complete Press & Hold once; cookies stick in `/var/lib/flight-scraper-chrome`.
-4. **Serial sites when blocked** — `SCRAPER_SERIAL_SITES=1` reduces parallel tab pressure on PX (slower per search).
-5. **Tune PX solver** — `SCRAPER_PX_SOLVE_ATTEMPTS`, `SCRAPER_PX_HOLD_MS` (headed Chrome only; no solve in headless Playwright).
+1. **Sticky headed Chrome** — keep `/var/lib/flight-scraper-chrome`; set `SCRAPER_SKY_FRESH_TAB=0` so scrapes reuse the PX-cleared tab (cold tabs re-arm captcha-v2).
+2. **One manual Press & Hold when PX appears** — VNC/`DISPLAY :99`; cookies stick in the profile above. Do **not** wipe the profile after a clear.
+3. **Direct egress by default** — leave `SCRAPER_PROXY_URL` empty (no gost / ipRoyal). Optional residential proxy is documented below if you re-enable it later.
+4. **Warm loop** — `SCRAPER_WARM_ON_START=1` (periodic **Kiwi only** by default; `SCRAPER_WARM_LOOP_SKY=1` only if you accept more idle PX).
+5. **Serial sites when blocked** — `SCRAPER_SERIAL_SITES=1` reduces parallel tab pressure on PX (slower per search).
+6. **Tune PX solver** — `SCRAPER_PX_SOLVE_ATTEMPTS`, `SCRAPER_PX_HOLD_MS` (headed Chrome only; no solve in headless Playwright).
 
 Scraper errors now distinguish **`skyscanner blocked (perimeterx captcha)`** vs empty JSON/DOM parses — check `flight-scraper` logs and `docker logs flight-scraper`.
 
-### Residential EU proxy
+### Residential EU proxy (optional)
 
-Production attaches Playwright to **host Google Chrome** (CDP `:9224`). That Chrome’s traffic uses the **VPS datacenter IP** unless you start Chrome with `--proxy-server=…`.
+**Default: disabled.** Leave `SCRAPER_PROXY_URL` empty. `ensure-scraper-proxy-forwarder.sh` then removes any `scraper-proxy-forwarder` container, and `ensure-flight-chrome.sh` launches Chrome **without** `--proxy-server` (direct VPS egress). Sticky session + VNC Press&Hold is the primary Skyscanner path.
 
-`SCRAPER_PROXY_URL` in `docker-compose` only affects **non-CDP** Playwright launches (local dev). On the VPS you must wire the proxy into **flight Chrome**.
+Production attaches Playwright to **host Google Chrome** (CDP `:9224`). Container `SCRAPER_PROXY_URL` alone does **not** proxy CDP tabs — only Chrome’s `--proxy-server` (set at Chrome start) does.
+
+To **re-enable** a residential provider:
 
 **1. Choose a provider** (any sticky residential/mobile EU endpoint):
 

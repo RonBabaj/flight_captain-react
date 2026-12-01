@@ -26,7 +26,13 @@ load_scraper_proxy_env
 UPSTREAM="${SCRAPER_PROXY_URL:-}"
 
 if [ -z "$UPSTREAM" ]; then
-  log "SCRAPER_PROXY_URL unset — nothing to forward"
+  # Direct egress mode: tear down any leftover gost so Chrome/scripts cannot keep using a dead proxy.
+  if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx scraper-proxy-forwarder; then
+    log "SCRAPER_PROXY_URL unset — removing scraper-proxy-forwarder (direct egress)"
+    docker rm -f scraper-proxy-forwarder 2>/dev/null || true
+  else
+    log "SCRAPER_PROXY_URL unset — direct egress (no forwarder)"
+  fi
   exit 0
 fi
 
