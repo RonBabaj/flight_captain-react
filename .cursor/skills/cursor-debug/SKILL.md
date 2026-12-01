@@ -44,7 +44,8 @@ Ground truth string: `skyscanner blocked (perimeterx captcha)` → **PerimeterX*
 ## CDP + proxy stack (VPS)
 
 - Flight Chrome: headed on `:99`, CDP `127.0.0.1:9223`, gateway **`http://172.16.2.1:9224`** for Docker (`SCRAPER_CDP_URLS` in root `.env`).
-- Residential egress: `SCRAPER_PROXY_URL` in `backend/.env` → gost **`127.0.0.1:18118`** → Chrome `--proxy-server` (set at Chrome **start**).
+- Egress default: **direct** (leave `SCRAPER_PROXY_URL` empty). Optional residential: `SCRAPER_PROXY_URL` in `backend/.env` → gost **`127.0.0.1:18118`** → Chrome `--proxy-server` (set at Chrome **start** only).
+- Empty `SCRAPER_PROXY_URL` makes `ensure-scraper-proxy-forwarder.sh` **remove** gost; do not leave a stale forwarder up.
 - `SCRAPER_PROXY_URL` inside `flight-scraper` container does **not** apply to CDP tabs.
 
 Checks:
