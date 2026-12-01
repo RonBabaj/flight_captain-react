@@ -42,7 +42,7 @@ Optional:
 - `SCRAPER_WARM_ON_START=1` — enable cookie warm loop
 - `SCRAPER_SESSION_RETRIES=3`
 - `SCRAPER_PROXY_URL` — optional residential proxy; **leave empty for direct egress** (default on VPS when ipRoyal/etc. is disabled)
-- `SCRAPER_PX_SOLVE_ATTEMPTS` / `SCRAPER_PX_HOLD_MS` — PerimeterX press-and-hold retries (default 3 / 5200ms)
+- `SCRAPER_PX_SOLVE_ATTEMPTS` / `SCRAPER_PX_HOLD_MS` — PerimeterX press-and-hold retries (sticky default **0** = VNC only; fresh-tab debug defaults to 6 / 7200ms)
 - `SCRAPER_SKY_WARM_COOLDOWN_MS` — pause Skyscanner homepage warm after a block (default 2h)
 - `SCRAPER_ALL_MAX_MS` — total wall clock for serial CDP multisite (default 8m, max 12m)
 - `SCRAPER_KIWI_MAX_MS` / `SCRAPER_SKY_MAX_MS` — per-site caps within that budget
@@ -59,7 +59,7 @@ Skyscanner often serves **PerimeterX** (`/sttc/px/captcha-v2/`) to datacenter IP
 3. **Direct egress by default** — leave `SCRAPER_PROXY_URL` empty (no gost / ipRoyal).
 4. **Warm loop** — `SCRAPER_WARM_ON_START=1` (periodic **Kiwi only** by default; `SCRAPER_WARM_LOOP_SKY=1` only if you accept more idle PX).
 5. **Serial sites when blocked** — `SCRAPER_SERIAL_SITES=1` reduces parallel tab pressure on PX (slower per search).
-6. **Manual VNC only when PX still blocks** — operators Press&Hold on the sticky profile; do not wipe or force fresh tabs afterward.
+6. **Manual VNC when PX blocks** — `SCRAPER_PX_SOLVE_ATTEMPTS=0` leaves captcha-v2 tabs open (not pruned/closed). Operators Press&Hold on Flight Chrome; do not wipe or force fresh tabs afterward.
 
 Scraper errors now distinguish **`skyscanner blocked (perimeterx captcha)`** vs empty JSON/DOM parses — check `flight-scraper` logs and `docker logs flight-scraper`.
 

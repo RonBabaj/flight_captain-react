@@ -25,7 +25,8 @@ services:
       SCRAPER_SKY_FRESH_TAB: ${SCRAPER_SKY_FRESH_TAB:-0}
       SCRAPER_SKY_RESULTS_WAIT_MS: ${SCRAPER_SKY_RESULTS_WAIT_MS:-55000}
       SCRAPER_CDP_CONNECT_RETRIES: ${SCRAPER_CDP_CONNECT_RETRIES:-5}
-      SCRAPER_PX_SOLVE_ATTEMPTS: ${SCRAPER_PX_SOLVE_ATTEMPTS:-6}
+      # Sticky prod default 0 = no Press&Hold automation (VNC only). Set >0 only for debug.
+      SCRAPER_PX_SOLVE_ATTEMPTS: ${SCRAPER_PX_SOLVE_ATTEMPTS:-0}
       SCRAPER_PX_HOLD_MS: ${SCRAPER_PX_HOLD_MS:-7200}
       # Shared with host flight-chrome-watchdog (heal request + search-busy).
       SCRAPER_CDP_HEAL_REQUEST: /var/lib/flight-scraper/cdp-heal-request
