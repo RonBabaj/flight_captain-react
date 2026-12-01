@@ -160,9 +160,11 @@ export function needsPerTicketBooking(
   searchParams?: Partial<CreateSearchSessionRequest> | null,
 ): boolean {
   if (!option) return false;
+  // Split / open-jaw / multi-carrier / self-transfer → book hops separately.
+  // Same-carrier classic RT (e.g. OS TLV↔VIE) must stay a single itinerary handoff —
+  // hops.length > 1 alone used to force "book each flight separately" into dead
+  // one-way airline prefills even when Skyscanner sold one ticket.
   if (needsPerHopBooking(option, searchParams)) return true;
-  const hops = bookingHopsFromOption(option);
-  if (hops.length > 1) return true;
   return itineraryHasMultipleMarketingCarriers(option);
 }
 

@@ -136,8 +136,11 @@ func TestEnsureDualBookingCompanion_attachesAirlineWhenOTAOnlySwissHop(t *testin
 		t.Fatal("expected airlineDirect companion for Swiss LX hop")
 	}
 	low := strings.ToLower(resp.AirlineDirect.URL)
-	if !strings.Contains(low, "swiss.com") || !strings.Contains(low, "search-flights") {
-		t.Fatalf("expected Swiss search-flights airlineDirect, got %q", resp.AirlineDirect.URL)
+	if !strings.Contains(low, "swiss.com") || !strings.Contains(low, "book-and-manage") {
+		t.Fatalf("expected Swiss book-and-manage airlineDirect, got %q", resp.AirlineDirect.URL)
+	}
+	if strings.Contains(low, "search-flights") {
+		t.Fatalf("airlineDirect must not use dead search-flights path: %q", resp.AirlineDirect.URL)
 	}
 }
 
@@ -307,7 +310,7 @@ func TestRunBookingMatch_leg1Of3SwissSelfTransferNotNotFound(t *testing.T) {
 	}
 	if resp0.AirlineDirect == nil || !strings.Contains(strings.ToLower(resp0.AirlineDirect.URL), "swiss.com") ||
 		!strings.Contains(resp0.AirlineDirect.URL, "origin1=TLV") || !strings.Contains(resp0.AirlineDirect.URL, "destination1=ZRH") {
-		t.Fatalf("LEG1 expected swiss.com TLV→ZRH search-flights, got %+v", resp0.AirlineDirect)
+		t.Fatalf("LEG1 expected swiss.com TLV→ZRH book-and-manage, got %+v", resp0.AirlineDirect)
 	}
 
 	// LEG 2 OF 3 — ZRH→VIE Austrian

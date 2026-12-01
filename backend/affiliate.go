@@ -153,8 +153,8 @@ func init() {
 			Name: "British Airways",
 			Type: ProviderTypeAirline,
 		},
-		// LH-group (LH/OS/LX): public /booking/search-flights?origin1=… (buildLHGroupSearchURL).
-		// Do NOT use /booking/flight (404) or /deeplink/partner without partner encryption.
+		// LH-group (LH/OS/LX): public flightbooking / flight-search (buildLHGroupSearchURL).
+		// Do NOT use /booking/search-flights (404) or /deeplink/partner without partner encryption.
 		"LH": {
 			Code: "LH",
 			Name: "Lufthansa",
@@ -443,9 +443,14 @@ func buildBASearchURL(origin, dest, dep, returnDate string, adults int) string {
 }
 
 // buildLHGroupSearchURL opens Austrian / Lufthansa / Swiss public flight search
-// with route and dates prefilled (fare not guaranteed — user confirms on the airline site).
-// Uses the LHG destinations-widget path: /booking/search-flights?origin1=…
-// Never emit /deeplink/partner (needs encrypted partner key) or /booking/flight (404).
+// with route and dates in the query string (fare not guaranteed — user confirms on site).
+//
+// /booking/search-flights?origin1=… now 404s on austrian.com / lufthansa.com / swiss.com
+// (verified 2026-12). Use the live FLM / flight-search paths instead:
+//   OS → /us/en/flightbooking
+//   LH → /us/en/flight-search
+//   LX → /us/en/book-and-manage (search lives on the book hub; /flightbooking 404s)
+// Never emit /deeplink/partner (needs encrypted partner key) or /booking/search-flights.
 func buildLHGroupSearchURL(carrier, origin, dest, dep, returnDate string, adults int) string {
 	origin = strings.ToUpper(strings.TrimSpace(origin))
 	dest = strings.ToUpper(strings.TrimSpace(dest))
@@ -456,11 +461,11 @@ func buildLHGroupSearchURL(carrier, origin, dest, dep, returnDate string, adults
 	host := ""
 	switch strings.ToUpper(strings.TrimSpace(carrier)) {
 	case "OS":
-		host = "https://www.austrian.com/us/en/booking/search-flights"
+		host = "https://www.austrian.com/us/en/flightbooking"
 	case "LH":
-		host = "https://www.lufthansa.com/us/en/booking/search-flights"
+		host = "https://www.lufthansa.com/us/en/flight-search"
 	case "LX":
-		host = "https://www.swiss.com/us/en/booking/search-flights"
+		host = "https://www.swiss.com/us/en/book-and-manage"
 	default:
 		return ""
 	}

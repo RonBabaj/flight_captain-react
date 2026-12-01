@@ -22,12 +22,12 @@ func TestBuildLegAirlineDirectURL_lufthansaSearchFlights(t *testing.T) {
 	}}
 	u := BuildLegAirlineDirectURL(sess, opt, 0, 0, "", "")
 	if u == "" {
-		t.Fatal("expected Lufthansa search-flights URL")
+		t.Fatal("expected Lufthansa flight-search URL")
 	}
-	if !strings.Contains(u, "lufthansa.com") || !strings.Contains(u, "search-flights") {
-		t.Fatalf("expected lufthansa.com/booking/search-flights, got %s", u)
+	if !strings.Contains(u, "lufthansa.com") || !strings.Contains(u, "flight-search") {
+		t.Fatalf("expected lufthansa.com/.../flight-search, got %s", u)
 	}
-	if strings.Contains(u, "/booking/flight") || strings.Contains(u, "deeplink/partner") {
+	if strings.Contains(u, "search-flights") || strings.Contains(u, "/booking/flight") || strings.Contains(u, "deeplink/partner") {
 		t.Fatalf("dead Lufthansa path: %s", u)
 	}
 	if !strings.Contains(u, "origin1=TLV") || !strings.Contains(u, "destination1=ATH") {
@@ -57,9 +57,12 @@ func TestBuildLegAirlineDirectURL_swissPerHopSearchFlights(t *testing.T) {
 	}}
 	u := BuildLegAirlineDirectURL(sess, opt, 0, 0, "", "")
 	if u == "" {
-		t.Fatal("expected Swiss search-flights for TLV→ZRH hop")
+		t.Fatal("expected Swiss book-and-manage for TLV→ZRH hop")
 	}
-	if !strings.Contains(u, "swiss.com") || !strings.Contains(u, "origin1=TLV") || !strings.Contains(u, "destination1=ZRH") {
-		t.Fatalf("expected swiss.com TLV→ZRH search-flights, got %s", u)
+	if !strings.Contains(u, "swiss.com") || !strings.Contains(u, "book-and-manage") || !strings.Contains(u, "origin1=TLV") || !strings.Contains(u, "destination1=ZRH") {
+		t.Fatalf("expected swiss.com TLV→ZRH book-and-manage, got %s", u)
+	}
+	if strings.Contains(u, "search-flights") {
+		t.Fatalf("dead Swiss search-flights path: %s", u)
 	}
 }

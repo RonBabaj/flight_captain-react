@@ -534,7 +534,11 @@ func isAffiliateTemplateBookingURL(raw string) bool {
 	if strings.Contains(u, "wizzair.com") && strings.Contains(u, "/booking/") {
 		return true
 	}
-	if strings.Contains(u, "austrian.com") && (strings.Contains(u, "origin=") || strings.Contains(u, "origin1=")) {
+	if strings.Contains(u, "austrian.com") && (strings.Contains(u, "origin=") || strings.Contains(u, "origin1=") || strings.Contains(u, "flightbooking")) {
+		return true
+	}
+	if (strings.Contains(u, "lufthansa.com") || strings.Contains(u, "swiss.com")) &&
+		(strings.Contains(u, "origin1=") || strings.Contains(u, "flight-search") || strings.Contains(u, "book-and-manage")) {
 		return true
 	}
 	if strings.Contains(u, "britishairways.com") {
@@ -543,6 +547,13 @@ func isAffiliateTemplateBookingURL(raw string) bool {
 		}
 		if strings.Contains(u, "from=") && (strings.Contains(u, "outbound=") || strings.Contains(u, "to=")) {
 			return true
+		}
+	}
+	if strings.Contains(u, "origin1=") {
+		for _, host := range []string{"austrian.com", "lufthansa.com", "swiss.com"} {
+			if strings.Contains(u, host) {
+				return true
+			}
 		}
 	}
 	if strings.Contains(u, "search-flights") && strings.Contains(u, "origin1=") {
