@@ -34,8 +34,9 @@ function siteTimeBudgetMs(site, remainingMs, sitesLeft, opts = {}) {
     // Hold + card hydrate regularly needs 150–220s; the 90s race returned
     // "site time budget exceeded" to the UI while the orphaned scrape later found offers.
     // Sky-only tests never set skyscannerPxCooldown (needs kiwi+sky), so they looked fine.
+    // Observed orphaned success ~223s after a 90s/210s race — keep headroom under soft timeout.
     const pxBudget = Math.min(
-      Math.max(Number(process.env.SCRAPER_SKY_COOLDOWN_MAX_MS || 210_000) || 210_000, 150_000),
+      Math.max(Number(process.env.SCRAPER_SKY_COOLDOWN_MAX_MS || 240_000) || 240_000, 180_000),
       300_000,
     );
     cap = Math.max(cap, pxBudget);

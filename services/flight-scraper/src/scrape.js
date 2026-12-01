@@ -76,8 +76,26 @@ async function runWithSiteBudget(site, req, config) {
   });
   const result = await Promise.race([work, timeout]);
   clearTimeout(timer);
-  // Orphaned work after a budget kill still finishes later; ignore its result if we already timed out.
+  // Orphaned CDP scrapes often finish with offers shortly after the site budget race
+  // (prod: 90s/210s empty → ~223s with offers). Wait a short grace before returning empty.
   if (timedOut && result.error === 'site time budget exceeded') {
+    const graceMs = Math.min(
+      Math.max(Number(process.env.SCRAPER_SITE_BUDGET_GRACE_MS || 45_000) || 45_000, 0),
+      90_000,
+    );
+    if (graceMs > 0) {
+      const late = await Promise.race([
+        work,
+        new Promise((resolve) => setTimeout(() => resolve(null), graceMs)),
+      ]);
+      if (late && (late.offers || []).length) {
+        console.log(
+          `[flight-scraper] site=${site} recovered after budget offers=${late.offers.length} durationMs=${late.durationMs}`,
+        );
+        if (site === 'skyscanner') clearSkyscannerBlocked();
+        return late;
+      }
+    }
     work.catch(() => {});
   }
   return result;

@@ -46,7 +46,7 @@ Optional:
 - `SCRAPER_SKY_WARM_COOLDOWN_MS` — pause Skyscanner homepage warm after a block (default 2h)
 - `SCRAPER_ALL_MAX_MS` — total wall clock for serial CDP multisite (default 8m, max 12m)
 - `SCRAPER_KIWI_MAX_MS` / `SCRAPER_SKY_MAX_MS` — per-site caps within that budget
-- `SCRAPER_SKY_COOLDOWN_MAX_MS` — when Sky is in PX cooldown **and** the request includes kiwi+skyscanner, raise Sky’s site budget floor (default 210s; was a harmful 90s shrink)
+- `SCRAPER_SKY_COOLDOWN_MAX_MS` — when Sky is in PX cooldown **and** the request includes kiwi+skyscanner, raise Sky’s site budget floor (default 240s; was a harmful 90s shrink)
 
 ### When Skyscanner returns 0 offers
 
