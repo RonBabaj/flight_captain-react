@@ -448,10 +448,38 @@ func (p *OtaScraperProvider) searchSingle(ctx context.Context, req SearchRequest
 		}
 		return nil, fmt.Errorf("multisite scraper: no offers from configured sites")
 	}
-	if len(results) > 0 {
+	// Do not cache kiwi-only (or partial) successes when another configured site timed out /
+	// hit PX — that made sess_dn9aimj47mrb look like a live Sky win and blocked UI retests.
+	if len(results) > 0 && !otaScrapeHasIncompleteSites(parsed.Sites) {
 		p.cache.set(key, results)
+	} else if otaScrapeHasIncompleteSites(parsed.Sites) {
+		log.Printf("[MULTISITE] skip cache: incomplete site results (will retry sky/kiwi next search)")
 	}
 	return results, nil
+}
+
+// otaScrapeHasIncompleteSites is true when any site returned a retriable failure with 0 offers.
+func otaScrapeHasIncompleteSites(sites []otaScraperSiteResult) bool {
+	for _, s := range sites {
+		if len(s.Offers) > 0 {
+			continue
+		}
+		err := strings.ToLower(strings.TrimSpace(s.Error))
+		if err == "" {
+			continue
+		}
+		if strings.Contains(err, "budget exceeded") ||
+			strings.Contains(err, "timeout") ||
+			strings.Contains(err, "timed out") ||
+			strings.Contains(err, "perimeterx") ||
+			strings.Contains(err, "captcha") ||
+			strings.Contains(err, "blocked") ||
+			strings.Contains(err, "econnreset") ||
+			strings.Contains(err, "navigation") {
+			return true
+		}
+	}
+	return false
 }
 
 func otaCurrency(req SearchRequest) string {

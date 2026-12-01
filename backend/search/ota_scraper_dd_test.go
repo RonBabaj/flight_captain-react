@@ -169,3 +169,24 @@ func TestOtaScraperProvider_openJawNoLongerSkipped(t *testing.T) {
 		t.Fatalf("open-jaw must not be skipped anymore, got %v", err)
 	}
 }
+
+func TestOtaScrapeHasIncompleteSites(t *testing.T) {
+	if !otaScrapeHasIncompleteSites([]otaScraperSiteResult{
+		{Site: "kiwi", Offers: []map[string]interface{}{{"id": "1"}}},
+		{Site: "skyscanner", Offers: nil, Error: "site time budget exceeded"},
+	}) {
+		t.Fatal("kiwi+sky-budget-exceeded must be incomplete")
+	}
+	if otaScrapeHasIncompleteSites([]otaScraperSiteResult{
+		{Site: "kiwi", Offers: []map[string]interface{}{{"id": "1"}}},
+		{Site: "skyscanner", Offers: []map[string]interface{}{{"id": "2"}}},
+	}) {
+		t.Fatal("both sites with offers must be complete")
+	}
+	if otaScrapeHasIncompleteSites([]otaScraperSiteResult{
+		{Site: "kiwi", Offers: []map[string]interface{}{{"id": "1"}}},
+		{Site: "skyscanner", Offers: nil, Error: "no offers parsed"},
+	}) {
+		t.Fatal("non-retriable empty site should not block cache")
+	}
+}

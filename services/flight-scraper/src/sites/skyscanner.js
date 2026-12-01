@@ -305,10 +305,17 @@ async function humanSkyPause(page) {
 }
 
 function skyBudgetMs(config) {
-  const base = Math.min(Math.max(Number(process.env.SCRAPER_SKY_MAX_MS || 150_000) || 150_000, 45_000), 300_000);
-  const cap = config?.siteMaxMs;
-  if (cap && cap > 0) return Math.min(base, cap);
-  return base;
+  // Prefer siteMaxMs from scrapeBudget — Math.min(envDefault, siteMaxMs) used to clamp a
+  // 240s PX-cooldown budget back down to the 150s env default, racing cards that hydrate later.
+  const fallback = Math.min(
+    Math.max(Number(process.env.SCRAPER_SKY_MAX_MS || 260_000) || 260_000, 45_000),
+    300_000,
+  );
+  const cap = Number(config?.siteMaxMs);
+  if (Number.isFinite(cap) && cap > 0) {
+    return Math.min(Math.max(cap, 45_000), 300_000);
+  }
+  return fallback;
 }
 
 async function leaveCaptchaForSearch(page, req, config, preferFr) {
