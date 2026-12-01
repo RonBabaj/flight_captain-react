@@ -514,6 +514,22 @@ func flattenOtaScraperResponse(resp otaScraperSearchResponse, req SearchRequest)
 		part := parseOtaOffers(site.Offers, req, siteName)
 		out = append(out, part...)
 	}
+	// Classic RT: drop outbound-only shells (UI shows "return not loaded").
+	if strings.TrimSpace(req.ReturnDate) != "" && !IsOpenJaw(req) && !HasExtraLegs(req) {
+		filtered := out[:0]
+		dropped := 0
+		for _, pr := range out {
+			if len(pr.Legs) < 2 {
+				dropped++
+				continue
+			}
+			filtered = append(filtered, pr)
+		}
+		if dropped > 0 {
+			log.Printf("[MULTISITE] dropped %d outbound-only RT offers (missing return leg)", dropped)
+		}
+		out = filtered
+	}
 	return out
 }
 

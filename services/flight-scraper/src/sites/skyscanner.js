@@ -540,9 +540,14 @@ async function scrapeSkyscanner(req, config) {
 
         const parsedWithReturn = () => {
           const parsed = extractSkyscanner(captured, req);
-          const missingReturn =
-            !!req.returnDate && parsed.every((o) => !(o.segments || []).some((s) => s.leg === 'inbound'));
-          return parsed.length && !missingReturn ? parsed.slice(0, config.maxOffersPerSite) : [];
+          if (!parsed.length) return [];
+          if (!req.returnDate) return parsed.slice(0, config.maxOffersPerSite);
+          // Keep only itineraries that include an inbound leg — mixed arrays used to
+          // ship outbound-only shells that the UI labels "return not loaded".
+          const withInbound = parsed.filter((o) =>
+            (o.segments || []).some((s) => String(s.leg || '').toLowerCase() === 'inbound'),
+          );
+          return withInbound.slice(0, config.maxOffersPerSite);
         };
 
         const scrapeDomNow = async (reason) => {
