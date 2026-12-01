@@ -1,0 +1,25 @@
+# Sticky Flight Chrome (Facebook-monitor parity)
+
+Fly-Fix Flight Chrome should feel like the apartment-monitor Facebook Chrome:
+operators rarely re-warm a session by hand because the **same user-data-dir** stays alive across process recycles.
+
+| | Facebook monitor | Flight / Skyscanner |
+| --- | --- | --- |
+| Profile | `/home/fbmonitor/chrome-profile` | `/var/lib/flight-scraper-chrome` |
+| CDP | `127.0.0.1:9222` → gateway `:9223` | `127.0.0.1:9223` → gateway `:9224` |
+| User | `fbmonitor` | `fbmonitor` |
+| Display | `:99` | `:99` (same Xvfb) |
+| Watchdog | `apartment-monitor-chrome-watchdog` | `flyfix-flight-chrome-watchdog` |
+| On heal/recycle | Kill Chrome **process**, keep profile | Same — **never** `rm -rf` profile |
+
+## Rules (prod)
+
+1. **`SCRAPER_SKY_FRESH_TAB=0`** — scrapes reuse sticky CDP tabs/cookies. `=1` is debug-only (cold tabs re-arm captcha-v2).
+2. **No profile wipe** — `FLIGHT_CHROME_WIPE_PROFILE=1` is refused by `ensure-flight-chrome.sh`.
+3. **`FLIGHT_CHROME_FORCE=1`** only restarts the Chrome *process* onto the same `--user-data-dir`.
+4. **No residential proxy required** — leave `SCRAPER_PROXY_URL=` empty (direct egress).
+5. **Do not** call `requestSkyFreshTab()` after PerimeterX — sticky-session retry instead (`session.js`).
+
+## Marker
+
+`ensure-flight-chrome.sh` writes `${PROFILE}/.flight-sticky-session` on start so ops can confirm the durable dir is in use.

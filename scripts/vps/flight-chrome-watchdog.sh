@@ -127,7 +127,8 @@ recycle_due() {
 }
 
 kill_flight_chrome() {
-  # Only the flight profile — never touch Facebook Chrome on :9222.
+  # Only the flight Chrome *process* — never touch Facebook Chrome on :9222,
+  # and never wipe ${PROFILE} (sticky cookies must survive recycle, like FB chrome-profile).
   pkill -f -- "--user-data-dir=${PROFILE}" 2>/dev/null || true
   pkill -f -- "--remote-debugging-port=${PORT}" 2>/dev/null || true
   sleep 1
