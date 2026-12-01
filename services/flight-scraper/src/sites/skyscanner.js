@@ -133,10 +133,26 @@ function skyResultsWaitMs(config, { afterPx = false } = {}) {
 
 async function skyDomHasCards(page) {
   try {
-    const n = await page
-      .locator('[data-testid="ticket"], [data-testid="itinerary-card"]')
-      .count();
-    return n > 0;
+    // Require a priced ticket — bare [data-testid=ticket] also matches loading shimmers
+    // (logs: cards=5 json=0 → 0 offers because price/times were empty).
+    return await page.evaluate(() => {
+      const cards = document.querySelectorAll(
+        '[data-testid="ticket"], [data-testid="itinerary-card"]',
+      );
+      for (const card of cards) {
+        if (card.closest('[data-testid="ShimmerTicket"]') || card.getAttribute('data-testid') === 'ShimmerTicket') {
+          continue;
+        }
+        const priceEl =
+          card.querySelector('[data-testid="price-main-container"]') ||
+          card.querySelector('[data-testid="price"]');
+        const blob = `${priceEl?.textContent || ''} ${card.innerText || ''}`.replace(/\u00a0/g, ' ');
+        if (!/(\d[\d\s.,]*)\s*€|€\s*(\d[\d\s.,]*)|\$\s*(\d[\d\s.,]*)/.test(blob)) continue;
+        if (!/\b([01]?\d|2[0-3]):([0-5]\d)\b/.test(blob)) continue;
+        return true;
+      }
+      return false;
+    });
   } catch {
     return false;
   }
@@ -166,18 +182,29 @@ async function readDomCardRows(page) {
       const skipAlt =
         /logo|icon|image|photo|arrow|chevron|skyscanner|direct|stop|airport|a[eé]roport|international|ben[-\s]?gour?ion|terminal|flughafen|depart|arriv|hour|heure|minute/i;
       cards.forEach((card) => {
+        if (card.getAttribute('data-testid') === 'ShimmerTicket') return;
         const priceEl =
-          card.querySelector('[data-testid="price"]') ||
           card.querySelector('[data-testid="price-main-container"]') ||
+          card.querySelector('[data-testid="price"]') ||
           card.querySelector('[class*="Price"]') ||
           card.querySelector('span[class*="price"]');
-        let priceText = priceEl?.textContent || '';
-        const fullText = card.innerText || card.textContent || '';
-        if (!priceText) {
-          const m = fullText.match(/(\d[\d\s.,]*)\s*€|€\s*(\d[\d\s.,]*)/);
+        let priceText = (priceEl?.textContent || '').replace(/\u00a0/g, ' ').trim();
+        const fullText = (card.innerText || card.textContent || '').replace(/\u00a0/g, ' ');
+        if (!priceText || !/\d/.test(priceText)) {
+          const m =
+            fullText.match(/(\d[\d\s.,]*)\s*€/) ||
+            fullText.match(/€\s*(\d[\d\s.,]*)/) ||
+            fullText.match(/\$\s*(\d[\d\s.,]*)/) ||
+            fullText.match(/Montant total\s*:\s*(\d[\d\s.,]*)\s*€/i);
           priceText = m ? m[0] : '';
         }
-        const times = fullText.match(hmRe) || [];
+        // Prefer visible route clock pairs over a11y prose (avoids duration noise).
+        const routeTimes = [];
+        card.querySelectorAll('[data-testid="route-partial-time"]').forEach((el) => {
+          const t = (el.textContent || '').trim();
+          if (/^([01]?\d|2[0-3]):([0-5]\d)$/.test(t)) routeTimes.push(t);
+        });
+        const times = routeTimes.length >= 2 ? routeTimes : fullText.match(hmRe) || [];
         const airlines = [];
         const pushAirline = (raw) => {
           const label = String(raw || '')
@@ -188,6 +215,8 @@ async function readDomCardRows(page) {
           if (/^[A-Z0-9]{3}$/i.test(label)) return;
           if (!airlines.includes(label)) airlines.push(label);
         };
+        const carrierHeader = card.querySelector('[data-testid="TicketBodyCarrierHeader"]');
+        if (carrierHeader) pushAirline(carrierHeader.textContent);
         card
           .querySelectorAll(
             '[data-testid*="airline"], [data-testid*="carrier"], [class*="Airline"], [class*="Carrier"]',
@@ -459,29 +488,55 @@ async function scrapeSkyscanner(req, config) {
           return parsed.length && !missingReturn ? parsed.slice(0, config.maxOffersPerSite) : [];
         };
 
+        const scrapeDomNow = async (reason) => {
+          const rows = await readDomCardRows(page);
+          const fromDom = offersFromDomRows(rows, req, url, config);
+          if (fromDom.length) {
+            console.log(`[flight-scraper] sky DOM offers=${fromDom.length} (${reason})`);
+            endedOnWall = false;
+            return fromDom;
+          }
+          if (rows.length) {
+            const sample = rows.slice(0, 2).map((r) => ({
+              priceText: String(r.priceText || '').slice(0, 40),
+              times: (r.times || []).slice(0, 6),
+              textLen: String(r.text || '').length,
+            }));
+            console.log(
+              `[flight-scraper] sky DOM rows=${rows.length} parsed=0 (${reason}) sample=${JSON.stringify(sample)}`,
+            );
+          }
+          return null;
+        };
+
         let wall = await clearOrBypassWall();
         if (!wall.ok || overSkyBudget()) {
           // Even on wall failure, scrape cards if present (overlay on results).
-          const earlyDom = offersFromDomRows(await readDomCardRows(page), req, url, config);
-          if (earlyDom.length) {
-            endedOnWall = false;
-            return earlyDom;
-          }
+          const earlyDom = await scrapeDomNow('wall-fail');
+          if (earlyDom) return earlyDom;
           if (endedOnWall) await closePageIfPoisoned(page);
           return [];
         }
 
-        await ensureDatedResultsUrl(page, req, config, preferFr);
-        if (overSkyBudget()) return [];
-
-        wall = await clearOrBypassWall();
-        if (!wall.ok) {
-          const earlyDom = offersFromDomRows(await readDomCardRows(page), req, url, config);
-          if (earlyDom.length) {
-            endedOnWall = false;
-            return earlyDom;
+        // Critical: after PX clear, fare cards are often already on screen.
+        // Do NOT call ensureDatedResultsUrl here — re-navigation re-arms captcha-v2
+        // and drops the cards we just recovered (logs: cards=true → hard=true cards=0).
+        if (await cardsReady()) {
+          const early = await scrapeDomNow('post-px-immediate');
+          if (early) return early;
+        } else {
+          await ensureDatedResultsUrl(page, req, config, preferFr);
+          if (overSkyBudget()) return [];
+          wall = await clearOrBypassWall();
+          if (!wall.ok) {
+            const earlyDom = await scrapeDomNow('post-ensure-wall');
+            if (earlyDom) return earlyDom;
+            return [];
           }
-          return [];
+          if (await cardsReady()) {
+            const early = await scrapeDomNow('post-ensure-cards');
+            if (early) return early;
+          }
         }
         if ((urlMissingSearchDates(page.url()) || urlLooksLikePriceCalendar(page.url())) && !(await cardsReady())) {
           // One more host/date repair before giving up as calendar.
@@ -762,4 +817,5 @@ module.exports = {
   trySolvePerimeterX,
   ensureDatedResultsUrl,
   parsePriceText,
+  offersFromDomRows,
 };

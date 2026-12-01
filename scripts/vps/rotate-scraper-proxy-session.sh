@@ -24,19 +24,37 @@ mm = re.match(r'(https?://)([^:]+):([^@]+)@(.+)', url)
 if not mm:
     sys.exit('SCRAPER_PROXY_URL must be http(s)://user:pass@host:port')
 user = mm.group(2)
-# ipRoyal sticky sessions use `_session-XXXXX_lifetime-30m` on the username — do not append blindly.
-if '_session-' not in user:
+# ipRoyal sticky sessions use `_session-XXXXX_lifetime-30m` on the username.
+# Some accounts reject sticky suffixes (407) — probe before writing.
+import urllib.request
+scheme, user, pw, rest = mm.group(1), mm.group(2), mm.group(3), mm.group(4)
+base_user = re.split(r'_session-', user)[0]
+sid = secrets.token_hex(6)
+candidate_user = f'{base_user}_session-{sid}_lifetime-30m'
+candidate = f'{scheme}{candidate_user}:{pw}@{rest}'
+
+def proxy_ok(raw: str) -> bool:
+    try:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({'http': raw, 'https': raw})
+        )
+        with opener.open('https://api.ipify.org?format=json', timeout=20) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+if proxy_ok(candidate):
+    new = candidate
+    print(f'[rotate-scraper-proxy] rotated sticky _session-{sid} in backend/.env')
+else:
+    # Keep working non-sticky URL; still recycle forwarder+Chrome below for fresh TCP/egress.
+    new = f'{scheme}{base_user}:{pw}@{rest}'
     print(
-        '[rotate-scraper-proxy] SKIP: proxy user has no _session- token; set sticky session in ipRoyal dashboard first',
+        '[rotate-scraper-proxy] sticky session rejected by provider (407); keeping plain user and recycling Chrome',
         file=sys.stderr,
     )
-    sys.exit(2)
-sid = secrets.token_hex(6)
-user = re.sub(r'_session-[^_]+', f'_session-{sid}', user)
-new = f"{mm.group(1)}{user}:{mm.group(3)}@{mm.group(4)}"
 text2 = re.sub(r'^SCRAPER_PROXY_URL=.*$', 'SCRAPER_PROXY_URL=' + new, text, flags=re.M)
 path.write_text(text2)
-print(f'[rotate-scraper-proxy] rotated _session-{sid} in backend/.env')
 PY
 
 export SCRAPER_PROXY_FORCE_RECREATE=1

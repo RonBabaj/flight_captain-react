@@ -3,7 +3,7 @@
 const { scrapeKiwi } = require('./sites/kiwi');
 const { scrapeSkyscanner } = require('./sites/skyscanner');
 const { scrapeExpedia } = require('./sites/expedia');
-const { isSkyscannerBlocked, noteSkyscannerBlocked } = require('./warm');
+const { isSkyscannerBlocked } = require('./warm');
 const { resetCdpLock } = require('./browser/cdpLock');
 const { chromeRecentlyRestarted } = require('./browser/cdpHeal');
 const {
@@ -121,10 +121,11 @@ async function scrapeAll(req, config) {
     hasCdp(config) && (unique.includes('skyscanner') || unique.includes('kiwi'))
       ? kiwiBeforeSky(unique)
       : unique;
-  // Cold Chrome after watchdog restart re-arms PerimeterX — mark Sky blocked for warm/scrape.
+  // Cold Chrome after watchdog restart is PX-risky — keep Kiwi first, but do NOT
+  // preemptively mark Skyscanner blocked (that skipped/poisoned real scrapes).
   if (hasCdp(config) && chromeRecentlyRestarted() && unique.includes('skyscanner')) {
-    noteSkyscannerBlocked();
-    console.log('[flight-scraper] Chrome recently restarted — Skyscanner PX cooldown');
+    orderedSites = kiwiBeforeSky(unique);
+    console.log('[flight-scraper] Chrome recently restarted — scrape kiwi before skyscanner');
   }
   const pxCooldown =
     hasCdp(config) && unique.includes('skyscanner') && unique.includes('kiwi') && isSkyscannerBlocked();
