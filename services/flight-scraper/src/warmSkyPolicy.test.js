@@ -2,7 +2,11 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildWarmUrlsForPass } = require('./warmPolicy');
+const {
+  buildWarmUrlsForPass,
+  isSkyCaptchaHoldUrl,
+  shouldPruneWarmPage,
+} = require('./warmPolicy');
 
 function withEnv(overrides, fn) {
   const prev = {};
@@ -35,4 +39,12 @@ test('startup can opt in to Sky warm', () => {
     const start = buildWarmUrlsForPass({ startupWarmPass: true, skyscannerBlockedUntil: 0 });
     assert.ok(start.some((u) => /skyscanner/i.test(u)));
   });
+});
+
+test('warm prune must keep captcha-v2 Hold tabs (single-window sticky)', () => {
+  const captcha = 'https://www.skyscanner.fr/sttc/px/captcha-v2/index.html?url=Lw==';
+  assert.equal(isSkyCaptchaHoldUrl(captcha), true);
+  assert.equal(shouldPruneWarmPage(captcha, { index: 1 }), false);
+  assert.equal(shouldPruneWarmPage('https://www.kiwi.com/en/?origin=tel-aviv-israel', { index: 1 }), true);
+  assert.equal(shouldPruneWarmPage('about:blank', { index: 0 }), false);
 });

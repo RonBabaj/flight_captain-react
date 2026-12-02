@@ -20,7 +20,7 @@ const { isSearchBusy } = require('./searchBusy');
 const { trySolvePerimeterX } = require('./browser/perimeterx');
 const { pickReusablePage, closePoisonedTabs } = require('./browser/session');
 
-const { buildWarmUrlsForPass } = require('./warmPolicy');
+const { buildWarmUrlsForPass, isSkyCaptchaHoldUrl, shouldPruneWarmPage } = require('./warmPolicy');
 
 let startupWarmPass = true;
 
@@ -105,15 +105,22 @@ async function pruneExtraPages(context) {
     } catch {
       continue;
     }
-    if (i === 0 && (/^about:blank/i.test(href) || href === '')) continue;
-    if (
-      /safeframe|doubleclick|rubicon|onetag|px-cloud|captcha|googlesyndication|recaptcha|criteo|pubmatic|inmobi|kiwi\.com\/en\/\?origin=/i.test(
-        href,
-      )
-    ) {
-      await p.close().catch(() => {});
+    // Sticky single-window: never close captcha-v2 (VNC Hold). Old /captcha/ match did.
+    if (!shouldPruneWarmPage(href, { index: i })) continue;
+    await p.close().catch(() => {});
+  }
+}
+
+/** True when a Sky captcha-v2 tab is open in the shared Flight Chrome window. */
+async function contextHasSkyCaptchaHold(context) {
+  for (const p of context.pages()) {
+    try {
+      if (isSkyCaptchaHoldUrl(p.url())) return true;
+    } catch {
+      /* ignore */
     }
   }
+  return false;
 }
 
 const { connectOverCdp } = require('./browser/session');
@@ -180,11 +187,17 @@ async function warmOne(cdpUrl, url) {
     const browser = await connectOverCdp(cdpUrl);
     try {
       const contexts = browser.contexts();
+      // Always reuse the default context — tabs in ONE Flight Chrome window (never a 2nd window).
       const context = contexts[0] || (await browser.newContext({ viewport: { width: 1400, height: 900 } }));
       try {
         await context.addInitScript(stealthInitScript);
       } catch {
         /* already attached */
+      }
+      // Kiwi warm opens a new tab and steals focus; also used to prune captcha-v2. Skip entirely.
+      if (await contextHasSkyCaptchaHold(context)) {
+        console.log('[flight-scraper] warm skip — sky captcha-v2 open for VNC (keep frontmost)');
+        return { url, skipped: true, reason: 'captcha_hold', reached: false };
       }
       await pruneExtraPages(context);
       const site = /skyscanner/i.test(url) ? 'skyscanner' : '';
@@ -194,6 +207,7 @@ async function warmOne(cdpUrl, url) {
       let page = site ? await pickReusablePage(context, site) : null;
       let reuseTab = !!page;
       if (!page) {
+        // Tab in the existing window — do not launch another Chrome window.
         page = await context.newPage();
       }
       try {
