@@ -1,7 +1,7 @@
 import React from 'react';
 import { ActivityIndicator, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import type { BookingResolveResponse, PublicBookingOffer } from '../api/booking';
-import { isSafeBookingUrl } from '../api/booking';
+import { isPartnerCheckoutOffer, isSafeBookingUrl } from '../api/booking';
 import { useTheme } from '../theme/ThemeContext';
 import { useLocale } from '../context/LocaleContext';
 import { resolveAirlineLabel } from '../data/airlines';
@@ -101,6 +101,12 @@ export function BookingOptionsFooter({
   const dual = hasDualOptions(resolved);
   const offer = dual ? null : singleOffer(resolved);
   const offerOpenable = !!(offer?.url && isSafeBookingUrl(offer.url));
+  const partnerOpenable = isPartnerCheckoutOffer(offer);
+  const prefillOnly =
+    !dual &&
+    offerOpenable &&
+    !partnerOpenable &&
+    (offer?.priceLabel === 'airline_direct_prefill' || offer?.priceLabel === 'search_prefill');
 
   if (!dual && !offerOpenable) {
     return (
@@ -110,6 +116,36 @@ export function BookingOptionsFooter({
           variant="warning"
         />
         {renderResolveCta(t('try_again'))}
+        {showDisclaimer ? (
+          <Text style={[styles.disclaimer, { color: theme.textMuted }]}>{t('booking_disclaimer')}</Text>
+        ) : null}
+      </View>
+    );
+  }
+
+  // Airline/search prefills are not booking-stage checkouts — keep them as a
+  // secondary shortcut and push "Find booking" so Continue lands on a partner.
+  if (prefillOnly) {
+    return (
+      <View style={[styles.wrap, style]}>
+        <Callout
+          message={resolved.message || t('airline_direct_prefill_hint')}
+          variant="warning"
+        />
+        {renderResolveCta(t('book_this_flight'))}
+        {offer ? (
+          <BookingOptionCard
+            offer={offer}
+            badge={singleOfferBadge(offer)}
+            titleOverride={
+              offer.priceLabel === 'airline_direct' || offer.priceLabel === 'airline_direct_prefill'
+                ? airlineName
+                : undefined
+            }
+            compact={compact}
+            onContinue={() => onOpenUrl(offer.url)}
+          />
+        ) : null}
         {showDisclaimer ? (
           <Text style={[styles.disclaimer, { color: theme.textMuted }]}>{t('booking_disclaimer')}</Text>
         ) : null}
