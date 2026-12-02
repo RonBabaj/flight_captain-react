@@ -1104,15 +1104,32 @@ func ensureOTACompanionWhenAirlineOnly(
 	airlineURL := resp.AirlineDirect.URL
 	normalize := bookingMatchPriceNormalizer()
 
-	// Full-itinerary seller handoff (Kiwi /booking) — not for a single hop of a multi-ticket trip.
+	// Prefer the scrape-attached booking-stage handoff (Skyscanner transport_deeplink,
+	// Kiwi /booking, Trip.com, …) over airline search prefills. For true multi-carrier
+	// separate tickets, scopedCarriersUniform(option,-1,-1) is false and we skip the
+	// full-trip URL on a single hop. Same-carrier RT / uniform itineraries keep the
+	// session deeplink even when the UI resolves per direction (GF2 hop cards).
+	trySession := func(li, si int) bool {
+		u := storedSessionBookingURL(option, li)
+		if u == "" || sameBookingURL(u, airlineURL) {
+			return false
+		}
+		sessResp, ok := sessionBookingResponse(session, option, fp, u, li, si)
+		if !ok || sessResp.CheapestOta == nil {
+			return false
+		}
+		resp.CheapestOta = sessResp.CheapestOta
+		resp.Offer = sessResp.CheapestOta
+		resp.Message = "Compare the partner price with booking on the airline site."
+		return true
+	}
 	if legIndex < 0 && segmentIndex < 0 {
-		if u := storedSessionBookingURL(option, -1); u != "" && !sameBookingURL(u, airlineURL) {
-			if sessResp, ok := sessionBookingResponse(session, option, fp, u, -1, -1); ok && sessResp.CheapestOta != nil {
-				resp.CheapestOta = sessResp.CheapestOta
-				resp.Offer = sessResp.CheapestOta
-				resp.Message = "Compare the partner price with booking on the airline site."
-				return
-			}
+		if trySession(-1, -1) {
+			return
+		}
+	} else if scopedCarriersUniform(option, -1, -1) {
+		if trySession(legIndex, segmentIndex) || trySession(-1, -1) {
+			return
 		}
 	}
 

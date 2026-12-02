@@ -173,18 +173,49 @@ export async function resolveBookingOffer(
   throw new Error('Booking search is temporarily unavailable. Please try again.');
 }
 
-/** Best checkout URL to open for a resolve response (multi-leg batch open). */
+/** True for a real seller/partner checkout handoff (not airline/search prefills). */
+export function isPartnerCheckoutOffer(
+  offer: Pick<PublicBookingOffer, 'url' | 'priceLabel'> | null | undefined,
+): boolean {
+  if (!offer?.url || !isSafeBookingUrl(offer.url)) return false;
+  const label = (offer.priceLabel || '').trim();
+  if (label === 'airline_direct_prefill' || label === 'search_prefill') return false;
+  return true;
+}
+
+function offerCheckoutUrl(
+  offer: Pick<PublicBookingOffer, 'url' | 'priceLabel'> | null | undefined,
+  allowPrefill: boolean,
+): string | null {
+  if (!offer?.url || !isSafeBookingUrl(offer.url)) return null;
+  if (!allowPrefill && !isPartnerCheckoutOffer(offer)) return null;
+  return offer.url.trim();
+}
+
+/**
+ * Best checkout URL to open for a resolve response (multi-leg batch open).
+ * Prefers partner/booking-stage handoffs over airline or meta search prefills
+ * (those show "—" and often land on empty/404 airline forms).
+ */
 export function pickPrimaryBookingUrl(res: BookingResolveResponse | null | undefined): string | null {
   if (!res?.found) return null;
-  const candidates = [
-    res.cheapestOta?.url,
-    res.offer?.url,
-    res.airlineDirect?.url,
-    ...(res.alternatives ?? []).map((a) => a.url),
+  const partnerFirst = [
+    res.cheapestOta,
+    res.offer,
+    ...(res.alternatives ?? []).map((a) => ({
+      url: a.url,
+      priceLabel: undefined as PublicBookingOffer['priceLabel'] | undefined,
+    })),
+    res.airlineDirect,
   ];
-  for (const raw of candidates) {
-    const url = (raw || '').trim();
-    if (url && isSafeBookingUrl(url)) return url;
+  for (const offer of partnerFirst) {
+    const url = offerCheckoutUrl(offer, false);
+    if (url) return url;
+  }
+  // Last resort: prefill URLs (airline calendar / OTA search) when nothing else exists.
+  for (const offer of [res.cheapestOta, res.offer, res.airlineDirect]) {
+    const url = offerCheckoutUrl(offer, true);
+    if (url) return url;
   }
   return null;
 }

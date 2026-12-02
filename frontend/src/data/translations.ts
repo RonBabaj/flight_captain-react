@@ -997,6 +997,11 @@ const TRANSLATIONS: Record<string, Partial<Record<LanguageCode, string>>> = {
     he: 'חברות תעופה שונות בחיבור זה — הזמינו כל טיסה בנפרד למטה.',
     ru: 'Разные авиакомпании на стыковке — забронируйте каждый рейс отдельно ниже.',
   },
+  gf2_multi_leg_hint: {
+    en: 'Book each direction separately — partner checkout links are below.',
+    he: 'הזמינו כל כיוון בנפרד — קישורי ההזמנה של השותפים מופיעים למטה.',
+    ru: 'Бронируйте каждое направление отдельно — ссылки партнёров ниже.',
+  },
   search_prefill_hint: {
     en: 'Opens a prefilled flight search',
     he: 'פותח חיפוש טיסות עם נתונים מוכנים',

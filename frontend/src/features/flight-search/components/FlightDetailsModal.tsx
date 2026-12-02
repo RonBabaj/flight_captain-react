@@ -17,7 +17,11 @@ import { useTheme } from '../../../theme/ThemeContext';
 import { useLocale } from '../../../context/LocaleContext';
 import { AppIcon } from '../../../components/AppIcon';
 import { resolveBookingOffer } from '../../../api';
-import { isSafeBookingUrl, pickPrimaryBookingUrl } from '../../../api/booking';
+import {
+  isPartnerCheckoutOffer,
+  isSafeBookingUrl,
+  pickPrimaryBookingUrl,
+} from '../../../api/booking';
 import type { BookingResolveResponse } from '../../../api/booking';
 import {
   sessionBookingResolveFromOption,
@@ -40,6 +44,7 @@ import {
   bookingHopsFromOption,
   buildShareUrlWithOptionId,
   isSplitBookingItinerary,
+  itineraryHasMultipleMarketingCarriers,
   needsPerTicketBooking,
 } from '../../../utils/skyscanner';
 import { formatFlightTime, flightTimeToMs, formatFlightWeekdayDate, formatFlightShortDate } from '../../../utils/flightTimeDisplay';
@@ -167,14 +172,28 @@ export function FlightDetailsModal({
 
   useEffect(() => {
     setResolveLoadingKeys({});
-    // Per-hop Book must resolve each leg (dual OTA + airline). Do not seed a full-trip
-    // handoff into the wrong storage key — that hid dual compare.
+    // Kiwi/Skyscanner booking-stage handoff already on the card (transport_deeplink /
+    // partner checkout). Prefer that over airline search prefills.
+    const seeded = sessionBookingResolveFromOption(option);
     if (showPerTicketSection) {
-      setLegResolves({});
+      // True multi-carrier / split tickets: wait for per-hop resolve.
+      // Same-carrier multi-leg (e.g. GF2 RT forced into hop UI): seed every hop from
+      // the session booking-stage URL so Continue opens partner checkout immediately.
+      const uniformCarrier =
+        !!option &&
+        !itineraryHasMultipleMarketingCarriers(option) &&
+        !isSplitBookingItinerary(option, searchParams);
+      if (seeded && uniformCarrier && hops.length > 0) {
+        const next: Record<string, BookingResolveResponse> = {};
+        for (const hop of hops) {
+          next[hopStorageKey(hop)] = seeded;
+        }
+        setLegResolves(next);
+      } else {
+        setLegResolves({});
+      }
       return;
     }
-    // Kiwi/Skyscanner card deepLink: show Open immediately, then enrich for dual.
-    const seeded = sessionBookingResolveFromOption(option);
     setLegResolves(seeded ? { full: seeded } : {});
     if (!seeded || !option || !sessionId) return;
     let cancelled = false;
@@ -191,7 +210,7 @@ export function FlightDetailsModal({
     return () => {
       cancelled = true;
     };
-  }, [option?.id, sessionId, showPerTicketSection]);
+  }, [option?.id, sessionId, showPerTicketSection, hops, searchParams]);
 
   const setHopLoading = (key: string, loading: boolean) => {
     setResolveLoadingKeys((prev) => {
@@ -419,7 +438,11 @@ export function FlightDetailsModal({
   const parallelLoadingCount = Object.keys(resolveLoadingKeys).length;
   const readyBookingLinkCount = useMemo(() => {
     if (!showPerTicketSection || hops.length <= 1) return 0;
-    return hops.filter((hop) => pickPrimaryBookingUrl(legResolves[hopStorageKey(hop)])).length;
+    // Partner/booking-stage only — do not treat airline prefills as ready checkout links.
+    return hops.filter((hop) => {
+      const res = legResolves[hopStorageKey(hop)];
+      return isPartnerCheckoutOffer(res?.cheapestOta) || isPartnerCheckoutOffer(res?.offer);
+    }).length;
   }, [showPerTicketSection, hops, legResolves]);
 
   const openAllResolvedBookingLinks = async () => {
@@ -437,7 +460,11 @@ export function FlightDetailsModal({
     return (
       <View style={[s.perHopSection, { borderTopColor: theme.cardBorder }]}>
         <Text style={[s.splitHint, { color: theme.textMuted }]}>
-          {splitBooking ? t('split_booking_hint') : t('multi_ticket_hint')}
+          {splitBooking
+            ? t('split_booking_hint')
+            : option && itineraryHasMultipleMarketingCarriers(option)
+              ? t('multi_ticket_hint')
+              : t('gf2_multi_leg_hint')}
         </Text>
         <View style={s.legBookingList}>
           {hops.map((hop, index) => {
@@ -608,6 +635,9 @@ export function FlightDetailsModal({
   const firstSegCabin = option.legs?.[0]?.segments?.[0]?.cabinClass;
   const cabinStr = cabinLabel(firstSegCabin, t);
 
+  // Centered desktop modal needs a definite height (not only maxHeight) so the
+  // flex:1 ScrollView can shrink and scroll above the sticky footer on web.
+  const centeredCardHeight = Math.round(windowHeight * 0.88);
   const containerStyle = useFullScreen
     ? [
         s.card,
@@ -618,9 +648,19 @@ export function FlightDetailsModal({
           paddingTop: insets.top,
           paddingBottom: insets.bottom,
           maxHeight: windowHeight,
+          height: windowHeight,
         },
       ]
-    : [s.card, s.cardCentered, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }];
+    : [
+        s.card,
+        s.cardCentered,
+        {
+          backgroundColor: theme.cardBg,
+          borderColor: theme.cardBorder,
+          height: centeredCardHeight,
+          maxHeight: centeredCardHeight,
+        },
+      ];
 
   return (
     <Modal visible={visible} transparent animationType={useFullScreen ? 'slide' : 'fade'} onRequestClose={onClose}>
@@ -655,10 +695,12 @@ export function FlightDetailsModal({
             style={s.scrollBody}
             contentContainerStyle={[
               s.scrollContent,
-              useFullScreen && { paddingBottom: Math.max(insets.bottom, 16) + 32 },
+              { paddingBottom: useFullScreen ? Math.max(insets.bottom, 16) + 32 : 28 },
             ]}
             showsVerticalScrollIndicator
             keyboardShouldPersistTaps="handled"
+            nestedScrollEnabled
+            bounces
           >
             {/* ── Summary: stacked so price / via / airlines / legs don't collide ── */}
             <View style={s.summaryBlock}>
@@ -951,18 +993,21 @@ const s = StyleSheet.create({
     borderWidth: 1,
     overflow: 'hidden',
     flexDirection: 'column',
+    minHeight: 0,
   },
   cardFullScreen: {
     flex: 1,
     width: '100%',
     borderWidth: 0,
     borderRadius: 0,
+    minHeight: 0,
   },
   cardCentered: {
     borderRadius: 20,
-    maxHeight: '88%',
     width: '100%',
     maxWidth: 520,
+    minHeight: 0,
+    flexShrink: 1,
   },
 
   header: {
@@ -980,8 +1025,10 @@ const s = StyleSheet.create({
   shareBtn: { padding: 4 },
   sharedText: { fontSize: 13, fontWeight: '600' },
 
-  scrollBody: { flex: 1, minHeight: 160 },
-  scrollContent: { padding: 20, paddingBottom: 24 },
+  // minHeight: 0 is required for nested flex scroll on RN Web — without it the
+  // body grows under the sticky footer and clips hop cards / booking CTAs.
+  scrollBody: { flex: 1, minHeight: 0, minWidth: 0 },
+  scrollContent: { padding: 20, paddingBottom: 24, flexGrow: 1 },
   perHopSection: {
     borderTopWidth: StyleSheet.hairlineWidth,
     marginTop: 8,
@@ -1079,6 +1126,8 @@ const s = StyleSheet.create({
     padding: 20,
     borderTopWidth: 1,
     flexShrink: 0,
+    flexGrow: 0,
+    zIndex: 2,
   },
   footerCompact: {
     paddingHorizontal: 12,

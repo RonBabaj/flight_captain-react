@@ -327,3 +327,63 @@ func TestRunBookingMatch_leg1Of3SwissSelfTransferNotNotFound(t *testing.T) {
 		t.Fatalf("LEG2 expected austrian.com prefill, got %+v", resp1.AirlineDirect)
 	}
 }
+// Same-carrier OS RT resolved per direction (GF2 hop UI): session transport_deeplink
+// must become cheapestOta so Continue opens booking-stage, not Austrian prefill alone.
+func TestEnsureDualBookingCompanion_perLegUsesSessionDeeplinkWhenUniform(t *testing.T) {
+	dep := time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC)
+	ret := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+	outSeg := search.CanonicalSegment{
+		From: "TLV", To: "VIE",
+		DepartureTime: dep, MarketingCarrier: "OS", FlightNumber: "OS860",
+	}
+	it := search.CanonicalItinerary{
+		Segments: []search.CanonicalSegment{outSeg},
+		Legs:     []search.CanonicalLeg{{Segments: []search.CanonicalSegment{outSeg}}},
+	}
+	fp := search.CanonicalItineraryFingerprint(it)
+
+	oldGF2 := bookingGF2OffersResolver
+	defer func() { bookingGF2OffersResolver = oldGF2 }()
+	bookingGF2OffersResolver = func(ctx context.Context, session *SearchSession, option *FlightOption, wantItin search.CanonicalItinerary, legIndex int, segmentIndex int) ([]bookingmatch.BookingOffer, error) {
+		return nil, nil
+	}
+
+	deeplink := "https://www.skyscanner.net/transport_deeplink/4.0/FR/fr/EUR/air/os?itinerary=tlv-vie-os"
+	opt := &FlightOption{
+		Source:   "skyscanner",
+		DeepLink: deeplink,
+		Price:    MonetaryAmount{Amount: 312, Currency: "EUR"},
+		Legs: []FlightLeg{
+			{Segments: []FlightSegment{{
+				From: AirportLike{Code: "TLV"}, To: AirportLike{Code: "VIE"},
+				DepartureTime: dep, MarketingCarrier: Carrier{Code: "OS"},
+			}}},
+			{Segments: []FlightSegment{{
+				From: AirportLike{Code: "VIE"}, To: AirportLike{Code: "TLV"},
+				DepartureTime: ret, MarketingCarrier: Carrier{Code: "OS"},
+			}}},
+		},
+	}
+	airline := &PublicBookingOffer{
+		Provider: "austrian.com", Domain: "austrian.com",
+		URL: "https://www.austrian.com/us/en/flightbooking?origin1=TLV&destination1=VIE&departuredate1=2026-12-19&adults=1",
+		PriceLabel: "airline_direct_prefill",
+	}
+	resp := BookingResolveResponse{
+		Found: true, Status: BookingResolveVerified,
+		ItineraryFingerprint: fp,
+		Offer: airline, AirlineDirect: airline,
+	}
+	session := &SearchSession{Params: CreateSearchSessionRequest{
+		Origin: "TLV", Destination: "VIE",
+		DepartureDate: "2026-12-19", ReturnDate: "2026-12-26",
+		Adults: 1, Currency: "EUR",
+	}}
+	ensureDualBookingCompanion(context.Background(), session, opt, it, fp, 0, -1, &resp)
+	if resp.CheapestOta == nil || !strings.Contains(resp.CheapestOta.URL, "transport_deeplink") {
+		t.Fatalf("expected session transport_deeplink as cheapestOta on per-leg resolve, got %+v", resp.CheapestOta)
+	}
+	if resp.AirlineDirect == nil {
+		t.Fatal("expected airlineDirect prefill to remain for dual compare")
+	}
+}
