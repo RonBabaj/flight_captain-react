@@ -13,6 +13,7 @@ const { parseRoundTripHm } = require('../localTime');
 const { pageLooksBlocked, getBlockState, urlIsCaptchaHardWall } = require('../browser/botWall');
 const { recoverSkyCaptcha, trySolvePerimeterX, pxSolveAttempts } = require('../browser/perimeterx');
 const { noteSkyscannerBlocked } = require('../warm');
+const { waitForSkyNavPace, noteSkyNavigation, skyTabMatchesSearch } = require('../browser/skyPace');
 
 /** Locale path segment after /transport/ for each Skyscanner TLD. */
 const FLIGHTS_PATH_BY_HOST = {
@@ -443,8 +444,10 @@ async function leaveCaptchaForSearch(page, req, config, preferFr) {
   if (!target || /captcha-v2/i.test(target)) return false;
   try {
     await gotoAndSettle(page, target, config);
+    noteSkyNavigation();
   } catch {
     /* checked below */
+    noteSkyNavigation();
   }
   const state = await getBlockState(page);
   return !state.hard && !state.soft;
@@ -482,8 +485,10 @@ async function ensureDatedResultsUrl(page, req, config, preferHost) {
     }
     try {
       await gotoAndSettle(page, repaired, config, { networkIdleMs: 3500 });
+      noteSkyNavigation();
     } catch {
       /* captcha may interrupt — caller checks */
+      noteSkyNavigation();
     }
     href = page.url();
     if (/captcha-v2/i.test(href) || (await pageLooksBlocked(page))) {
@@ -571,10 +576,22 @@ async function scrapeSkyscanner(req, config) {
           /skyscanner|graphql|radar|chicken-wings|flights|unified|itinerary|slipstream|falcon|acorn/i,
         );
         await humanSkyPause(page);
-        try {
-          await gotoAndSettle(page, url, config, { networkIdleMs: 3500 });
-        } catch {
-          /* captcha may interrupt navigation */
+        // Reused healthy listing for the same dated path: scrape DOM/JSON in place.
+        // Re-goto of a warm results URL was a mid-scrape PX re-arm trigger (burst searches).
+        const skipGoto = skyTabMatchesSearch(earlyUrl, url);
+        if (skipGoto) {
+          console.log(
+            `[flight-scraper] sky reuse listing without goto url=${String(earlyUrl).slice(0, 120)}`,
+          );
+        } else {
+          await waitForSkyNavPace('sky');
+          try {
+            await gotoAndSettle(page, url, config, { networkIdleMs: 3500 });
+            noteSkyNavigation();
+          } catch {
+            /* captcha may interrupt navigation */
+            noteSkyNavigation();
+          }
         }
 
         const scrapeStarted = Date.now();
@@ -819,8 +836,10 @@ async function scrapeSkyscanner(req, config) {
           if (!overSkyBudget() && urlMissingSearchDates(page.url())) {
             try {
               await gotoAndSettle(page, url, config, { networkIdleMs: 3500 });
+              noteSkyNavigation();
             } catch {
               /* checked below */
+              noteSkyNavigation();
             }
             await clearOrBypassWall();
           }

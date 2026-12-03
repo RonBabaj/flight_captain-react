@@ -23,6 +23,8 @@ services:
       SCRAPER_SKY_WARM_COOLDOWN_MS: ${SCRAPER_SKY_WARM_COOLDOWN_MS:-14400000}
       # 0 = sticky reuse (required). 1 = cold tabs that re-arm PX — debug only.
       SCRAPER_SKY_FRESH_TAB: ${SCRAPER_SKY_FRESH_TAB:-0}
+      # Min ms between Sky page.goto (scrape + resolve). 0 disables. Stops PX re-arm bursts.
+      SCRAPER_SKY_MIN_NAV_INTERVAL_MS: ${SCRAPER_SKY_MIN_NAV_INTERVAL_MS:-120000}
       SCRAPER_SKY_RESULTS_WAIT_MS: ${SCRAPER_SKY_RESULTS_WAIT_MS:-55000}
       SCRAPER_CDP_CONNECT_RETRIES: ${SCRAPER_CDP_CONNECT_RETRIES:-5}
       # Sticky prod default 0 = no Press&Hold automation (VNC only). Set >0 only for debug.
