@@ -133,3 +133,32 @@ test('withPageViaCdp finally must keep captcha when sticky', () => {
   assert.equal(keepCaptcha, true);
   assert.equal(wouldClose, false);
 });
+
+test('auto-hold off reuses existing captcha tab instead of newPage (anti-rearm)', () => {
+  const keepCaptchaTabsForVnc = () => true;
+  const pxSolveAttempts = () => 0;
+  const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
+  const pages = [
+    'https://www.skyscanner.fr/sttc/px/captcha-v2/index.html?uuid=1',
+    'about:blank',
+  ];
+  const healthy = pages.find(
+    (u) => !isCaptchaHardUrl(u) && /skyscanner\./i.test(u) && !/^about:blank$/i.test(u),
+  );
+  assert.equal(healthy, undefined);
+  let picked = null;
+  if (!healthy && keepCaptchaTabsForVnc() && pxSolveAttempts() === 0) {
+    picked = pages.find((u) => isCaptchaHardUrl(u)) || null;
+  }
+  assert.equal(picked, pages[0]);
+  // Would have returned null before → context.newPage() → another captcha wall.
+  assert.notEqual(picked, null);
+});
+
+test('already-on-captcha fail fast skips goto when auto-hold off', () => {
+  const autoHold = false;
+  const earlyUrl = 'https://www.skyscanner.fr/sttc/px/captcha-v2/index.html';
+  const urlIsCaptchaHardWall = (url) => /captcha-v2|sttc\/px/i.test(url);
+  const shouldFailFast = !autoHold && urlIsCaptchaHardWall(earlyUrl);
+  assert.equal(shouldFailFast, true);
+});
