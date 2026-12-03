@@ -9,11 +9,11 @@ Airline direct URLs are either a `URLTpl` or a named builder (Condor/BA/LH-group
 - `isAffiliateTemplateBookingURL` host allowlist sync
 - Aegean `/plan/booking/flights/?Origin=` → 404
 
-### 2. Prefill price is never a comparable fare
-`applyAirlinePrefillPricing` always clears fare on template airline links. UI uses `formatBookingOfferPriceDisplay` (amount or `—`) on cards and the dual table.
+### 2. Prefill price is a search quote, not a comparable airline fare
+`applyAirlinePrefillPricing` labels template airline links `airline_direct_prefill` and attaches the itinerary/session search quote for display. UI shows `€ N (search quote)`; badges (`comparableAirlinePrice`) still ignore prefill so it cannot win LOWEST HERE.
 
-- Missing Aegean price on DIRECT card after clearing quote
-- Fake LOWEST when quote was attached
+- Missing Aegean / Austrian price on DIRECT card ("—") after #264 cleared quotes
+- Fake LOWEST when quote was treated as a scraped airline fare
 - `formatBookingOfferPriceAmount` vs badge non-comparable split
 
 ### 3. Shared booking option surface

@@ -864,7 +864,7 @@ func attachQuotedPriceMeta(resp BookingResolveResponse, session *SearchSession, 
 		resp.QuotedPrice = &amt
 		resp.QuotedCurrency = q.Currency
 	}
-	applyAirlinePrefillPricing(&resp)
+	applyAirlinePrefillPricing(&resp, session, option, legIndex)
 	if resp.Offer == nil || q.Amount <= 0 {
 		return resp
 	}

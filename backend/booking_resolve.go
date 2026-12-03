@@ -355,7 +355,7 @@ func reconcileDualBookingOffers(resp *BookingResolveResponse, session *SearchSes
 	if resp == nil || option == nil {
 		return
 	}
-	applyAirlinePrefillPricing(resp)
+	applyAirlinePrefillPricing(resp, session, option, legIndex)
 	if resp.CheapestOta != nil && resp.CheapestOta.URL != "" {
 		if search.IsTransportDeeplink(resp.CheapestOta.URL) && !search.IsValidSkyscannerDeeplink(resp.CheapestOta.URL) {
 			resp.CheapestOta.URL = ""
@@ -369,9 +369,11 @@ func reconcileDualBookingOffers(resp *BookingResolveResponse, session *SearchSes
 	}
 }
 
-// applyAirlinePrefillPricing labels airline search-form URLs as airline_direct_prefill
-// and strips any fare. Prefill links are route+dates only — never a comparable price.
-func applyAirlinePrefillPricing(resp *BookingResolveResponse) {
+// applyAirlinePrefillPricing labels airline search-form URLs as airline_direct_prefill and
+// attaches the itinerary/session search quote when no airline-scraped fare is present.
+// Prefill is not a verified airline checkout — UI badges treat it as non-comparable — but
+// the search quote is a real fare for this itinerary and must not render as "—".
+func applyAirlinePrefillPricing(resp *BookingResolveResponse, session *SearchSession, option *FlightOption, legIndex int) {
 	if resp == nil || resp.AirlineDirect == nil || strings.TrimSpace(resp.AirlineDirect.URL) == "" {
 		return
 	}
@@ -379,8 +381,16 @@ func applyAirlinePrefillPricing(resp *BookingResolveResponse) {
 		return
 	}
 	resp.AirlineDirect.PriceLabel = "airline_direct_prefill"
-	resp.AirlineDirect.Price = nil
-	resp.AirlineDirect.Currency = ""
+	if resp.AirlineDirect.Price != nil && *resp.AirlineDirect.Price > 0 && strings.TrimSpace(resp.AirlineDirect.Currency) != "" {
+		return
+	}
+	q := quoteBindingFromOption(session, option, legIndex)
+	if q.Amount <= 0 || strings.TrimSpace(q.Currency) == "" {
+		return
+	}
+	amt := q.Amount
+	resp.AirlineDirect.Price = &amt
+	resp.AirlineDirect.Currency = q.Currency
 }
 
 func pickDualBookingOffers(
@@ -850,9 +860,26 @@ func publicAirlineDirectPrefillOffer(
 	}
 	offer.PriceLabel = "airline_direct_prefill"
 	offer.MatchConfidence = 0
-	offer.Price = nil
-	offer.Currency = ""
+	fillPublicOfferSearchQuote(offer, session, option, legIndex)
 	return offer
+}
+
+// fillPublicOfferSearchQuote copies the itinerary/session fare onto a public offer when
+// the offer has no price yet (airline prefill / search-form links).
+func fillPublicOfferSearchQuote(offer *PublicBookingOffer, session *SearchSession, option *FlightOption, legIndex int) {
+	if offer == nil {
+		return
+	}
+	if offer.Price != nil && *offer.Price > 0 && strings.TrimSpace(offer.Currency) != "" {
+		return
+	}
+	q := quoteBindingFromOption(session, option, legIndex)
+	if q.Amount <= 0 || strings.TrimSpace(q.Currency) == "" {
+		return
+	}
+	amt := q.Amount
+	offer.Price = &amt
+	offer.Currency = q.Currency
 }
 
 func acquireBookingResolveSlot(ctx context.Context) error {
@@ -1076,7 +1103,7 @@ func ensureDualBookingCompanion(
 			resp.Message = "Compare the partner price with booking on the airline site."
 		}
 	}
-	applyAirlinePrefillPricing(resp)
+	applyAirlinePrefillPricing(resp, session, option, legIndex)
 }
 
 // ensureOTACompanionWhenAirlineOnly restores dual Book when resolve only found airline-direct
@@ -1148,7 +1175,7 @@ func ensureOTACompanionWhenAirlineOnly(
 	resp.CheapestOta = pub
 	resp.Offer = pub
 	resp.Message = "Compare the partner price with booking on the airline site."
-	applyAirlinePrefillPricing(resp)
+	applyAirlinePrefillPricing(resp, session, option, legIndex)
 }
 
 // supplementAirlineDirectFromGF2 fills airlineDirect when a scrape session already has
@@ -1194,7 +1221,7 @@ func supplementAirlineDirectFromGF2(
 	}
 	resp.AirlineDirect = airline
 	resp.Message = "Compare the partner price with booking on the airline site."
-	applyAirlinePrefillPricing(resp)
+	applyAirlinePrefillPricing(resp, session, option, legIndex)
 }
 
 func runBookingMatch(ctx context.Context, session *SearchSession, option *FlightOption, it search.CanonicalItinerary, fp string, legIndex int, segmentIndex int) (resp BookingResolveResponse) {

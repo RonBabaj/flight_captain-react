@@ -25,9 +25,16 @@ const t = (key: string) => key;
     offer({ price: 185, priceLabel: 'airline_direct_prefill' }),
     t,
   );
-  assert.equal(amount, null);
+  assert.ok(amount && amount.includes('185') && amount.includes('search_quote_price'));
   assert.equal(
     formatBookingOfferPriceDisplay(offer({ price: 185, priceLabel: 'airline_direct_prefill' }), t),
+    amount,
+  );
+  assert.equal(
+    formatBookingOfferPriceDisplay(
+      offer({ price: undefined, currency: '', priceLabel: 'airline_direct_prefill' }),
+      t,
+    ),
     '—',
   );
 }

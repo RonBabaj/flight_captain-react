@@ -119,8 +119,10 @@ func TestRunBookingMatch_skyscannerSessionDualWithCondorPrefill(t *testing.T) {
 	if resp.AirlineDirect.PriceLabel != "airline_direct_prefill" {
 		t.Fatalf("expected airline_direct_prefill, got %+v", resp.AirlineDirect)
 	}
-	if resp.AirlineDirect.Price != nil {
-		t.Fatalf("prefill must not carry a fare, got %+v", resp.AirlineDirect)
+	if opt.Price.Amount > 0 {
+		if resp.AirlineDirect.Price == nil || *resp.AirlineDirect.Price != opt.Price.Amount {
+			t.Fatalf("prefill must surface itinerary search quote %v, got %+v", opt.Price.Amount, resp.AirlineDirect)
+		}
 	}
 }
 
