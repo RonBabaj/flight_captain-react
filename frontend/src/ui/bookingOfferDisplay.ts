@@ -42,12 +42,14 @@ export function formatBookingOfferPriceAmount(
   offer: OfferPriceFields,
   t?: (key: string) => string,
 ): string | null {
-  // Prefill is route+dates only — never present a fare (even a search quote).
-  if (offer.priceLabel === 'airline_direct_prefill' || offer.priceLabel === 'search_prefill') {
-    return null;
-  }
   if (offer.price == null || !offer.currency) return null;
-  return `${getCurrencySymbol(offer.currency)} ${offer.price.toFixed(0)}`;
+  const amount = `${getCurrencySymbol(offer.currency)} ${offer.price.toFixed(0)}`;
+  // Airline search-form links reuse the itinerary/session quote — label it so it
+  // is not mistaken for a scraped airline checkout fare (badges stay non-comparable).
+  if (offer.priceLabel === 'airline_direct_prefill' && t) {
+    return `${amount} (${t('search_quote_price')})`;
+  }
+  return amount;
 }
 
 /** Table/card display: amount or an explicit em dash when unknown. */

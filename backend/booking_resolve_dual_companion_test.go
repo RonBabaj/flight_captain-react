@@ -144,7 +144,7 @@ func TestEnsureDualBookingCompanion_attachesAirlineWhenOTAOnlySwissHop(t *testin
 	}
 }
 
-func TestApplyAirlinePrefillPricing_clearsSearchQuoteWhenOTAPriced(t *testing.T) {
+func TestApplyAirlinePrefillPricing_keepsSearchQuoteWhenOTAPriced(t *testing.T) {
 	p := 728.0
 	q := 185.0
 	resp := BookingResolveResponse{
@@ -159,30 +159,30 @@ func TestApplyAirlinePrefillPricing_clearsSearchQuoteWhenOTAPriced(t *testing.T)
 			Price: &q, Currency: "USD", PriceLabel: "airline_direct",
 		},
 	}
-	applyAirlinePrefillPricing(&resp)
+	applyAirlinePrefillPricing(&resp, nil, nil, -1)
 	if resp.AirlineDirect.PriceLabel != "airline_direct_prefill" {
 		t.Fatalf("priceLabel=%q", resp.AirlineDirect.PriceLabel)
 	}
-	if resp.AirlineDirect.Price != nil {
-		t.Fatalf("must not keep search quote on BA prefill beside priced OTA, got %v", *resp.AirlineDirect.Price)
+	if resp.AirlineDirect.Price == nil || *resp.AirlineDirect.Price != q {
+		t.Fatalf("must keep itinerary search quote on BA prefill beside priced OTA, got %v", resp.AirlineDirect.Price)
 	}
 }
 
-func TestApplyAirlinePrefillPricing_neverAttachesSearchQuote(t *testing.T) {
-	q := 185.0
+func TestApplyAirlinePrefillPricing_attachesSessionQuoteWhenMissing(t *testing.T) {
 	resp := BookingResolveResponse{
 		AirlineDirect: &PublicBookingOffer{
 			Provider: "Aegean Airlines", Domain: "aegeanair.com",
 			URL: "https://flights.aegeanair.com/en/?Origin=ATH&Destination=LHR&DepartureDate=2026-06-15&Adults=1",
-			Price: &q, Currency: "USD", PriceLabel: "airline_direct",
+			PriceLabel: "airline_direct",
 		},
 	}
-	applyAirlinePrefillPricing(&resp)
+	option := &FlightOption{Price: MonetaryAmount{Amount: 324, Currency: "EUR"}}
+	applyAirlinePrefillPricing(&resp, nil, option, -1)
 	if resp.AirlineDirect.PriceLabel != "airline_direct_prefill" {
 		t.Fatalf("priceLabel=%q", resp.AirlineDirect.PriceLabel)
 	}
-	if resp.AirlineDirect.Price != nil || resp.AirlineDirect.Currency != "" {
-		t.Fatalf("prefill must not carry a fare, got price=%v currency=%q", resp.AirlineDirect.Price, resp.AirlineDirect.Currency)
+	if resp.AirlineDirect.Price == nil || *resp.AirlineDirect.Price != 324 || resp.AirlineDirect.Currency != "EUR" {
+		t.Fatalf("prefill must carry session itinerary fare, got price=%v currency=%q", resp.AirlineDirect.Price, resp.AirlineDirect.Currency)
 	}
 }
 

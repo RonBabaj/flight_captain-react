@@ -127,6 +127,6 @@ const styles = StyleSheet.create({
   },
   cell: { fontSize: 13, lineHeight: 18 },
   colOption: { flex: 1.1, paddingRight: 6 },
-  colPrice: { width: 88, flexShrink: 0 },
+  colPrice: { width: 118, flexShrink: 0 },
   colNext: { flex: 1.4 },
 });

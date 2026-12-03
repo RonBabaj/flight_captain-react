@@ -951,6 +951,11 @@ const TRANSLATIONS: Record<string, Partial<Record<LanguageCode, string>>> = {
     he: 'פותח את אתר חברת התעופה עם המסלול — בחרו את הטיסה ואמתו את המחיר.',
     ru: 'Откроется сайт авиакомпании с вашим маршрутом — выберите рейс и проверьте цену.',
   },
+  search_quote_price: {
+    en: 'search quote',
+    he: 'מחיר חיפוש',
+    ru: 'цена из поиска',
+  },
   no_verified_booking: {
     en: 'No verified booking offer found yet',
     he: 'לא נמצא דף הזמנה מאומת למסלול המדויק.',
