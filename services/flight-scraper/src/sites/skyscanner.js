@@ -532,6 +532,30 @@ async function scrapeSkyscanner(req, config) {
     const offers = await withPage(
       config.headless,
       async (page) => {
+        // Already on captcha-v2 with auto-hold off: do NOT goto search.
+        // Fresh navigations while Hold is pending open more captcha tabs and re-arm PX,
+        // still returning 0 offers — burn without recovery until a human Hold clears the wall.
+        const autoHoldEarly = pxSolveAttempts() > 0;
+        let earlyUrl = '';
+        try {
+          earlyUrl = page.url();
+        } catch {
+          earlyUrl = '';
+        }
+        if (!autoHoldEarly && urlIsCaptchaHardWall(earlyUrl)) {
+          console.log(
+            '[flight-scraper] sky already on captcha-v2 — fail fast, no new navigation (anti-rearm)',
+          );
+          try {
+            await page.bringToFront();
+          } catch {
+            /* ignore */
+          }
+          endedOnWall = true;
+          noteSkyscannerBlocked();
+          return [];
+        }
+
         // Only seed US culture when scraping .com; on .fr it fights geo and can worsen PX.
         if (!/\.fr$/i.test(preferFr)) {
           await preferUsCulture(page);

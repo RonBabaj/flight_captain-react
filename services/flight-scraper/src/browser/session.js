@@ -153,6 +153,20 @@ async function pickReusablePage(context, site, opts = {}) {
     if (await pageLooksBlocked(p)) continue;
     return p;
   }
+  // Away / sticky path: auto-hold off + captcha-v2 already open → reuse that tab.
+  // Returning null here used to context.newPage()+goto search and spawn more PX walls
+  // (reputation burn) while still returning offers=0. Fail-fast on the existing Hold tab.
+  if (site === 'skyscanner' && keepCaptchaTabsForVnc() && pxSolveAttempts() === 0) {
+    for (const p of context.pages()) {
+      let url = '';
+      try {
+        url = p.url();
+      } catch {
+        continue;
+      }
+      if (isCaptchaHardUrl(url)) return p;
+    }
+  }
   return null;
 }
 
