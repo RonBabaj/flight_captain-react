@@ -10,6 +10,7 @@ const { pageLooksBlocked } = require('../browser/botWall');
 const { skyscannerUrl, preferUsCulture, trySolvePerimeterX, ensureDatedResultsUrl, parsePriceText } = require('./skyscanner');
 const { kiwiSearchUrl, ensureKiwiResultsUrl } = require('./kiwi');
 const { noteSkyscannerBlocked } = require('../warm');
+const { waitForSkyNavPace, noteSkyNavigation } = require('../browser/skyPace');
 
 const META_HOST_RE =
   /(^|\.)(skyscanner\.|google\.|gstatic\.|kayak\.|momondo\.|cheapflights\.)/i;
@@ -492,10 +493,13 @@ async function resolveSkyscannerPartners(req, config) {
       })();
 
       if (!alreadyOnListing) {
+        await waitForSkyNavPace('sky-resolve');
         try {
           await gotoAndSettle(page, url, config);
+          noteSkyNavigation();
         } catch {
           /* captcha may interrupt */
+          noteSkyNavigation();
         }
         for (let i = 0; i < 4; i++) {
           if (!/captcha-v2/i.test(page.url()) && !(await pageLooksBlocked(page))) break;
