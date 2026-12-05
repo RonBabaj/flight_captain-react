@@ -25,6 +25,19 @@ services:
       SCRAPER_SKY_FRESH_TAB: ${SCRAPER_SKY_FRESH_TAB:-0}
       # Min ms between Sky page.goto (scrape + resolve). 0 disables. Stops PX re-arm bursts.
       SCRAPER_SKY_MIN_NAV_INTERVAL_MS: ${SCRAPER_SKY_MIN_NAV_INTERVAL_MS:-120000}
+      # Sky search governor (default on): budget/coalesce/cache/queue; never sleep on CDP when paced.
+      # SCRAPER_SKY_GOVERNOR=0 falls back to inline pace waits only (debug).
+      SCRAPER_SKY_GOVERNOR: ${SCRAPER_SKY_GOVERNOR:-1}
+      # Max primary Sky gotos inside SCRAPER_SKY_NAV_WINDOW_MS (well below ~8/2min re-arm).
+      SCRAPER_SKY_NAV_BUDGET: ${SCRAPER_SKY_NAV_BUDGET:-3}
+      SCRAPER_SKY_NAV_WINDOW_MS: ${SCRAPER_SKY_NAV_WINDOW_MS:-600000}
+      SCRAPER_SKY_CACHE_TTL_MS: ${SCRAPER_SKY_CACHE_TTL_MS:-600000}
+      SCRAPER_SKY_STALE_MAX_MS: ${SCRAPER_SKY_STALE_MAX_MS:-1800000}
+      SCRAPER_SKY_QUEUE_MAX: ${SCRAPER_SKY_QUEUE_MAX:-8}
+      # After wall clear / X11 replay — refuse new Sky gotos (default 5m).
+      SCRAPER_SKY_POST_CLEAR_QUIET_MS: ${SCRAPER_SKY_POST_CLEAR_QUIET_MS:-300000}
+      # Keep 0 in prod — never hold CDP/semaphore waiting for a nav token.
+      SCRAPER_SKY_GOVERNOR_MAX_WAIT_MS: ${SCRAPER_SKY_GOVERNOR_MAX_WAIT_MS:-0}
       SCRAPER_SKY_RESULTS_WAIT_MS: ${SCRAPER_SKY_RESULTS_WAIT_MS:-55000}
       SCRAPER_CDP_CONNECT_RETRIES: ${SCRAPER_CDP_CONNECT_RETRIES:-5}
       # Sticky prod default 0 = no Press&Hold automation (VNC only). Set >0 only for debug.

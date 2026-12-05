@@ -10,7 +10,7 @@ const { pageLooksBlocked } = require('../browser/botWall');
 const { skyscannerUrl, preferUsCulture, trySolvePerimeterX, ensureDatedResultsUrl, parsePriceText } = require('./skyscanner');
 const { kiwiSearchUrl, ensureKiwiResultsUrl } = require('./kiwi');
 const { noteSkyscannerBlocked } = require('../warm');
-const { waitForSkyNavPace, noteSkyNavigation } = require('../browser/skyPace');
+const { acquireSkyNav, recordSkyNavigation } = require('../browser/skyGovernor');
 
 const META_HOST_RE =
   /(^|\.)(skyscanner\.|google\.|gstatic\.|kayak\.|momondo\.|cheapflights\.)/i;
@@ -493,13 +493,20 @@ async function resolveSkyscannerPartners(req, config) {
       })();
 
       if (!alreadyOnListing) {
-        await waitForSkyNavPace('sky-resolve');
+        const nav = await acquireSkyNav('sky-resolve');
+        if (!nav.allowed) {
+          console.log(
+            `[flight-scraper] sky-resolve goto denied by governor reason=${nav.reason} waitMs=${nav.waitMs}`,
+          );
+          page.off('request', onReq);
+          return [];
+        }
         try {
           await gotoAndSettle(page, url, config);
-          noteSkyNavigation();
+          recordSkyNavigation();
         } catch {
           /* captcha may interrupt */
-          noteSkyNavigation();
+          recordSkyNavigation();
         }
         for (let i = 0; i < 4; i++) {
           if (!/captcha-v2/i.test(page.url()) && !(await pageLooksBlocked(page))) break;

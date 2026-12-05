@@ -79,10 +79,17 @@ type otaScraperSearchRequest struct {
 }
 
 type otaScraperSiteResult struct {
-	Site       string                   `json:"site"`
-	Offers     []map[string]interface{} `json:"offers"`
-	Error      string                   `json:"error,omitempty"`
-	DurationMs int64                    `json:"durationMs,omitempty"`
+	Site          string                   `json:"site"`
+	Offers        []map[string]interface{} `json:"offers"`
+	Error         string                   `json:"error,omitempty"`
+	DurationMs    int64                    `json:"durationMs,omitempty"`
+	Status        string                   `json:"status,omitempty"`
+	CacheHit      bool                     `json:"cacheHit,omitempty"`
+	Stale         bool                     `json:"stale,omitempty"`
+	FetchedAt     int64                    `json:"fetchedAt,omitempty"`
+	LastUpdatedAt int64                    `json:"lastUpdatedAt,omitempty"`
+	WaitMs        int64                    `json:"waitMs,omitempty"`
+	Note          string                   `json:"note,omitempty"`
 }
 
 func summarizeMultisiteSites(sites []ProviderSiteStat) string {
@@ -93,11 +100,25 @@ func summarizeMultisiteSites(sites []ProviderSiteStat) string {
 			continue
 		}
 		err := strings.TrimSpace(s.Err)
+		status := strings.ToLower(strings.TrimSpace(s.Status))
 		if err == "" && s.Results == 0 {
-			err = "no offers"
+			switch status {
+			case "paced", "queued", "quiet":
+				if s.WaitMs > 0 {
+					err = fmt.Sprintf("%s (next update ~%ds)", status, (s.WaitMs+999)/1000)
+				} else {
+					err = status
+				}
+			case "cached", "stale":
+				err = status
+			default:
+				err = "no offers"
+			}
 		}
 		if err != "" {
 			parts = append(parts, fmt.Sprintf("%s:0 (%s)", site, truncateStr(err, 80)))
+		} else if status == "cached" || status == "stale" {
+			parts = append(parts, fmt.Sprintf("%s:%d (%s)", site, s.Results, status))
 		} else {
 			parts = append(parts, fmt.Sprintf("%s:%d", site, s.Results))
 		}
@@ -108,11 +129,22 @@ func summarizeMultisiteSites(sites []ProviderSiteStat) string {
 func siteStatsFromScrapeResults(sites []otaScraperSiteResult) []ProviderSiteStat {
 	out := make([]ProviderSiteStat, 0, len(sites))
 	for _, s := range sites {
+		lastUpdated := s.LastUpdatedAt
+		if lastUpdated == 0 {
+			lastUpdated = s.FetchedAt
+		}
 		out = append(out, ProviderSiteStat{
-			Provider:   strings.ToLower(strings.TrimSpace(s.Site)),
-			DurationMs: s.DurationMs,
-			Results:    len(s.Offers),
-			Err:        strings.TrimSpace(s.Error),
+			Provider:      strings.ToLower(strings.TrimSpace(s.Site)),
+			DurationMs:    s.DurationMs,
+			Results:       len(s.Offers),
+			Err:           strings.TrimSpace(s.Error),
+			Status:        strings.ToLower(strings.TrimSpace(s.Status)),
+			CacheHit:      s.CacheHit,
+			Stale:         s.Stale,
+			FetchedAt:     s.FetchedAt,
+			LastUpdatedAt: lastUpdated,
+			WaitMs:        s.WaitMs,
+			Note:          strings.TrimSpace(s.Note),
 		})
 	}
 	return out
@@ -463,6 +495,13 @@ func otaScrapeHasIncompleteSites(sites []otaScraperSiteResult) bool {
 	for _, s := range sites {
 		if len(s.Offers) > 0 {
 			continue
+		}
+		status := strings.ToLower(strings.TrimSpace(s.Status))
+		// Governor deferral is intentional — not a scrape failure. Skip caching the
+		// combined kiwi+sky payload so the next search can retry Sky, but do not
+		// treat paced/queued/quiet as PX/timeout incomplete for error aggregation.
+		if status == "paced" || status == "queued" || status == "quiet" {
+			return true
 		}
 		err := strings.ToLower(strings.TrimSpace(s.Error))
 		if err == "" {

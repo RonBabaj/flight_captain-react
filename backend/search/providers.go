@@ -483,10 +483,18 @@ type ProviderSearchStats struct {
 
 // ProviderSiteStat is nested status for one site inside an aggregated provider.
 type ProviderSiteStat struct {
-	Provider   string `json:"provider"`
-	DurationMs int64  `json:"durationMs,omitempty"`
-	Results    int    `json:"results"`
-	Err        string `json:"error,omitempty"`
+	Provider      string `json:"provider"`
+	DurationMs    int64  `json:"durationMs,omitempty"`
+	Results       int    `json:"results"`
+	Err           string `json:"error,omitempty"`
+	// Sky governor fields (skyscanner): live|cached|stale|paced|queued|quiet|error|empty
+	Status        string `json:"status,omitempty"`
+	CacheHit      bool   `json:"cacheHit,omitempty"`
+	Stale         bool   `json:"stale,omitempty"`
+	FetchedAt     int64  `json:"fetchedAt,omitempty"`     // unix ms when offers were scraped
+	LastUpdatedAt int64  `json:"lastUpdatedAt,omitempty"` // unix ms; alias for UI
+	WaitMs        int64  `json:"waitMs,omitempty"`        // ms until next Sky navigation allowed
+	Note          string `json:"note,omitempty"`
 }
 
 // MultiSearchResult aggregates results from one or more providers.

@@ -6,6 +6,7 @@ const { scrapeAll } = require('./scrape');
 const { resolvePartners } = require('./sites/resolvePartners');
 const { startWarmLoop, warmStatus } = require('./warm');
 const { beginSearch, endSearch } = require('./searchBusy');
+const { snapshot: skyGovernorSnapshot } = require('./browser/skyGovernor');
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -35,7 +36,17 @@ app.get('/health', (_req, res) => {
       at: warm.at || undefined,
       detail: warm.detail,
     },
+    skyGovernor: skyGovernorSnapshot(),
   });
+});
+
+/** Sky nav budget / quiet / queue — for UI and ops without a full scrape. */
+app.get('/v1/sky-governor', (req, res) => {
+  if (!authOk(req)) {
+    res.status(401).json({ error: 'unauthorized' });
+    return;
+  }
+  res.json(skyGovernorSnapshot());
 });
 
 app.post('/v1/search', async (req, res) => {
