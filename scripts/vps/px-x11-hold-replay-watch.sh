@@ -104,6 +104,55 @@ while true; do
     continue
   fi
 
+  # Pre-check state so we do not spam INVOKING every poll after fail/cap.
+  STATE_JSON="${SCRAPER_PX_X11_STATE:-/var/lib/flight-scraper/px-hold-captures/x11-replay-state.json}"
+  BUSY_FLAG="${SCRAPER_SEARCH_BUSY_FLAG:-/var/lib/flight-scraper/search-busy}"
+  skip_reason=$(
+    STATE_JSON="$STATE_JSON" WALL_UUID="$uuid" BUSY_FLAG="$BUSY_FLAG" python3 - <<'PY'
+import json, os, time
+from pathlib import Path
+state_path = os.environ.get("STATE_JSON") or ""
+uuid = os.environ.get("WALL_UUID") or ""
+busy = Path(os.environ.get("BUSY_FLAG") or "/var/lib/flight-scraper/search-busy")
+if busy.is_file():
+    print("search_busy")
+    raise SystemExit(0)
+try:
+    st = json.loads(Path(state_path).read_text(encoding="utf-8"))
+except Exception:
+    print("")
+    raise SystemExit(0)
+walls = st.get("walls") or {}
+if uuid and walls.get(uuid) in ("attempted", "failed", "cleared"):
+    print(f"wall_already_{walls.get(uuid)}")
+    raise SystemExit(0)
+cooldown_s = int(os.environ.get("SCRAPER_PX_X11_REPLAY_COOLDOWN_S") or "21600")
+last_fail = st.get("last_fail_at")
+if last_fail and time.time() - float(last_fail) < cooldown_s:
+    rem = int(cooldown_s - (time.time() - float(last_fail)))
+    print(f"cooldown_{rem}s")
+    raise SystemExit(0)
+day = time.strftime("%Y-%m-%d", time.gmtime())
+cap = int(os.environ.get("SCRAPER_PX_X11_REPLAY_DAILY_CAP") or "2")
+used = int((st.get("daily") or {}).get(day, 0))
+if used >= cap:
+    print(f"daily_cap_{used}/{cap}")
+    raise SystemExit(0)
+print("")
+PY
+  )
+  if [[ -n "$skip_reason" ]]; then
+    log "skip invoke reason=$skip_reason"
+    # Longer backoff when policy already blocked — avoid 30s ABORT spam.
+    if [[ "$MODE" == "trial-once" ]]; then
+      exit 3
+    fi
+    backoff=120
+    if [[ "$POLL_S" -gt "$backoff" ]]; then backoff=$POLL_S; fi
+    sleep "$backoff"
+    continue
+  fi
+
   extra=()
   if [[ "$FORCE_TRIAL" -eq 1 ]]; then
     extra+=(--force-trial)
@@ -122,6 +171,14 @@ while true; do
   if [[ "$MODE" == "trial-once" ]]; then
     exit "$rc"
   fi
-  # After an attempt, back off a full poll cycle (script also enforces cooldown/caps).
-  sleep "$POLL_S"
+  # After an attempt (or search_busy abort=4), back off a full poll cycle.
+  # Failed injects set cooldown — next loops will skip via state pre-check.
+  if [[ "$rc" -eq 4 ]]; then
+    # search still busy — retry sooner than cooldown, without burning wall uuid
+    sleep "$POLL_S"
+  else
+    backoff=60
+    if [[ "$POLL_S" -gt "$backoff" ]]; then backoff=$POLL_S; fi
+    sleep "$backoff"
+  fi
 done

@@ -280,22 +280,61 @@ def gate_enabled(require_flag: bool) -> tuple[bool, str]:
 
 
 def gate_cooldown_and_caps(state: dict, wall_uuid: str | None) -> tuple[bool, str]:
+    """Return (ok, reason). Prefer specific wall/cooldown reasons over daily_cap spam."""
     now = time.time()
     cooldown_s = env_int("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", 6 * 3600)
     daily_cap = env_int("SCRAPER_PX_X11_REPLAY_DAILY_CAP", 2)
     day = utc_day()
-    used = int(state.get("daily", {}).get(day, 0))
-    if used >= daily_cap:
-        return False, f"daily_cap reached ({used}/{daily_cap})"
-    last_fail = state.get("last_fail_at")
-    if last_fail and now - float(last_fail) < cooldown_s:
-        rem = int(cooldown_s - (now - float(last_fail)))
-        return False, f"cooldown after fail ({rem}s left)"
+    # One attempt per wall uuid — check before daily_cap so logs stay accurate.
     if wall_uuid:
         walls = state.get("walls") or {}
         if walls.get(wall_uuid) in ("attempted", "failed", "cleared"):
             return False, f"wall {wall_uuid} already attempted"
+    last_fail = state.get("last_fail_at")
+    if last_fail and now - float(last_fail) < cooldown_s:
+        rem = int(cooldown_s - (now - float(last_fail)))
+        return False, f"cooldown after fail ({rem}s left)"
+    used = int(state.get("daily", {}).get(day, 0))
+    if used >= daily_cap:
+        return False, f"daily_cap reached ({used}/{daily_cap})"
     return True, "ok"
+
+
+def search_busy_flag_path() -> str:
+    return (
+        os.environ.get("SCRAPER_SEARCH_BUSY_FLAG")
+        or os.environ.get("FLIGHT_SEARCH_BUSY_FLAG")
+        or "/var/lib/flight-scraper/search-busy"
+    )
+
+
+def is_search_busy(path: str | None = None) -> bool:
+    """True while flight-scraper /v1/search (or resolve) holds the shared busy flag."""
+    p = path or search_busy_flag_path()
+    try:
+        return Path(p).is_file()
+    except OSError:
+        return False
+
+
+def wait_for_search_idle(timeout_s: float | None = None, poll_s: float = 2.0) -> tuple[bool, str]:
+    """
+    Wait until CDP search-busy clears so X11 Hold is not racing Kiwi/Sky CDP.
+    2026-12-05 FAIL: inject overlapped sess2 Kiwi scrape; timing ratios were fine but wall stayed.
+    Does not consume daily cap / wall state — caller must wait before lock+increment.
+    """
+    if timeout_s is None:
+        timeout_s = float(env_int("SCRAPER_PX_X11_WAIT_SEARCH_IDLE_S", 180))
+    deadline = time.time() + max(0.0, timeout_s)
+    if not is_search_busy():
+        return True, "idle"
+    log(f"wait_search_idle busy=1 timeout_s={timeout_s}")
+    while time.time() < deadline:
+        time.sleep(max(0.2, poll_s))
+        if not is_search_busy():
+            log("wait_search_idle cleared")
+            return True, "idle"
+    return False, f"search_busy timeout after {timeout_s}s"
 
 
 def list_cdp_pages(cdp_base: str) -> list[dict]:
@@ -626,6 +665,13 @@ def run_once(args) -> int:
     if args.dry_run:
         log("DRY_RUN_PASS (no inject)")
         return 0
+
+    # Do not inject while flight-scraper holds CDP (Kiwi/Sky) — steals focus mid-Hold.
+    # Abort without burning daily cap / wall uuid so watcher can retry when idle.
+    idle_ok, idle_reason = wait_for_search_idle()
+    if not idle_ok:
+        log(f"ABORT {idle_reason}")
+        return 4
 
     lock_path = args.lock
     payload = f"uuid={wall_uuid} at={datetime.now(timezone.utc).isoformat()} pid={os.getpid()}\n"

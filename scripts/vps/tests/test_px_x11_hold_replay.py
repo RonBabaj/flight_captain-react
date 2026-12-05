@@ -60,12 +60,33 @@ class TestPxX11HoldReplay(unittest.TestCase):
         state = {"daily": {self.m.utc_day(): 2}, "walls": {"abc": "attempted"}}
         ok, reason = self.m.gate_cooldown_and_caps(state, "abc")
         self.assertFalse(ok)
-        # reset wall, hit daily
+        # Prefer wall-once reason over daily_cap when both apply.
+        self.assertIn("already attempted", reason)
+        # New wall, daily exhausted
         ok2, reason2 = self.m.gate_cooldown_and_caps(
             {"daily": {self.m.utc_day(): 2}, "walls": {}}, "new"
         )
         self.assertFalse(ok2)
         self.assertIn("daily_cap", reason2)
+
+    def test_search_busy_flag(self):
+        with tempfile.TemporaryDirectory() as td:
+            busy = str(Path(td) / "search-busy")
+            os.environ["SCRAPER_SEARCH_BUSY_FLAG"] = busy
+            self.assertFalse(self.m.is_search_busy())
+            Path(busy).write_text("1\n", encoding="utf-8")
+            self.assertTrue(self.m.is_search_busy())
+            Path(busy).unlink()
+            self.assertFalse(self.m.is_search_busy())
+            # Wait returns immediately when idle
+            ok, reason = self.m.wait_for_search_idle(timeout_s=1, poll_s=0.1)
+            self.assertTrue(ok)
+            self.assertEqual(reason, "idle")
+            Path(busy).write_text("1\n", encoding="utf-8")
+            ok2, reason2 = self.m.wait_for_search_idle(timeout_s=0.4, poll_s=0.1)
+            self.assertFalse(ok2)
+            self.assertIn("search_busy timeout", reason2)
+            os.environ.pop("SCRAPER_SEARCH_BUSY_FLAG", None)
 
     def test_lock_exclusive(self):
         with tempfile.TemporaryDirectory() as td:
