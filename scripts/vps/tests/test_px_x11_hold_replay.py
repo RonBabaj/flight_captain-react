@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MOD_PATH = ROOT / "px-x11-hold-replay.py"
-FIXTURE = ROOT / "fixtures" / "tiny-xi2-hold.xi2.log"
+FIXTURE = ROOT / "fixtures" / "tiny-xi2-hold.xi2.txt"
 
 
 def load_mod():

@@ -1,0 +1,48 @@
+EVENT type 6 (Motion)
+    device: 2 (4)
+    time: 1000
+    detail: 0
+    flags: 
+    root: 800.00/700.00
+    valuators:
+        0: 800.00
+        1: 700.00
+EVENT type 6 (Motion)
+    device: 4 (4)
+    time: 1050
+    detail: 0
+    flags: 
+    root: 800.00/700.00
+    valuators:
+        0: 750.00
+        1: 650.00
+EVENT type 6 (Motion)
+    device: 2 (4)
+    time: 1050
+    detail: 0
+    flags: 
+    root: 750.00/650.00
+    valuators:
+        0: 750.00
+        1: 650.00
+EVENT type 6 (Motion)
+    device: 2 (4)
+    time: 1800
+    detail: 0
+    flags: 
+    root: 720.00/598.00
+    valuators:
+        0: 720.00
+        1: 598.00
+EVENT type 4 (ButtonPress)
+    device: 4 (4)
+    time: 1900
+    detail: 1
+    flags: 
+    root: 720.00/598.00
+EVENT type 5 (ButtonRelease)
+    device: 4 (4)
+    time: 9523
+    detail: 1
+    flags: 
+    root: 720.00/598.00
