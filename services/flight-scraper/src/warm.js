@@ -358,11 +358,28 @@ function startWarmLoop(config) {
 function noteSkyscannerBlocked() {
   skyscannerBlockedUntil = Date.now() + SKY_BLOCK_COOLDOWN_MS;
   persistSkyBlockUntil(skyscannerBlockedUntil);
+  try {
+    const { noteWallQuiet } = require('./browser/skyGovernor');
+    noteWallQuiet();
+  } catch {
+    /* governor optional during early boot */
+  }
 }
 
 function clearSkyscannerBlocked() {
+  loadSkyBlockUntil();
+  const wasBlocked = Date.now() < skyscannerBlockedUntil;
   skyscannerBlockedUntil = 0;
   persistSkyBlockUntil(0);
+  // Only after a real wall clear (Hold / X11 / live offers while blocked) — not every success.
+  if (wasBlocked) {
+    try {
+      const { notePostClearQuiet } = require('./browser/skyGovernor');
+      notePostClearQuiet();
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 function isSkyscannerBlocked() {

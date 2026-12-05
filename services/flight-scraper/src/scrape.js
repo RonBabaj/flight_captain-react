@@ -10,11 +10,19 @@ const {
   siteTimeBudgetMs,
   siteEnvCapMs,
 } = require('./scrapeBudget');
+const {
+  governorEnabled,
+  runGovernedSkyScrape,
+  setLiveScrapeFn,
+} = require('./browser/skyGovernor');
+
 const SITE_FNS = {
   kiwi: scrapeKiwi,
   skyscanner: scrapeSkyscanner,
   expedia: scrapeExpedia,
 };
+
+setLiveScrapeFn(scrapeSkyscanner);
 
 function hasCdp(config) {
   return !!(config.cdpUrls?.length || config.cdpUrl);
@@ -27,6 +35,79 @@ async function runWithSiteBudget(site, req, config) {
   if (!fn) {
     return { site, offers: [], error: `unknown site ${site}`, durationMs: 0 };
   }
+  // Sky governor: defer/cache without sleeping on CDP so Kiwi (this or other users)
+  // is not stalled by SCRAPER_SKY_MIN_NAV_INTERVAL_MS waits.
+  if (site === 'skyscanner' && governorEnabled()) {
+    const workGov = (async () => {
+      try {
+        const result = await runGovernedSkyScrape(req, config, fn);
+        const durationMs = result.durationMs ?? Date.now() - started;
+        console.log(
+          `[flight-scraper] site=${site} status=${result.status || 'live'} durationMs=${durationMs} offers=${
+            (result.offers || []).length
+          }${result.cacheHit ? ' cacheHit=1' : ''}${
+            result.error ? ` error=${String(result.error).slice(0, 120)}` : ''
+          }${result.note ? ` note=${String(result.note).slice(0, 80)}` : ''}`,
+        );
+        if ((result.offers || []).length && result.status === 'live') {
+          clearSkyscannerBlocked();
+        }
+        return { ...result, site: 'skyscanner', durationMs };
+      } catch (err) {
+        const durationMs = Date.now() - started;
+        console.log(
+          `[flight-scraper] site=${site} durationMs=${durationMs} error=${String(err.message || err).slice(0, 120)}`,
+        );
+        return { site, offers: [], error: String(err.message || err), durationMs, status: 'error' };
+      }
+    })();
+    // Governor defer/cache is fast — still honor siteMaxMs for live scrapes.
+    if (!budgetMs || budgetMs < 1000) {
+      return workGov;
+    }
+    let timer;
+    let timedOut = false;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        console.log(
+          `[flight-scraper] site=${site} siteMaxMs=${budgetMs} exceeded — waiting for in-flight scrape`,
+        );
+        resolve({
+          site,
+          offers: [],
+          error: 'site time budget exceeded',
+          durationMs: Date.now() - started,
+          status: 'error',
+        });
+      }, budgetMs);
+    });
+    const result = await Promise.race([workGov, timeout]);
+    clearTimeout(timer);
+    if (timedOut && result.error === 'site time budget exceeded') {
+      try {
+        const late = await workGov;
+        if (late && (late.offers || []).length) {
+          console.log(
+            `[flight-scraper] site=${site} recovered after budget offers=${late.offers.length} durationMs=${late.durationMs}`,
+          );
+          if (late.status === 'live') clearSkyscannerBlocked();
+          return { ...late, error: undefined };
+        }
+        if (late) return late;
+      } catch (err) {
+        return {
+          site,
+          offers: [],
+          error: String(err.message || err),
+          durationMs: Date.now() - started,
+          status: 'error',
+        };
+      }
+    }
+    return result;
+  }
+
   const work = (async () => {
     try {
       const { offers, error } = await fn(req, config);

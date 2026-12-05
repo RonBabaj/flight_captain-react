@@ -282,6 +282,12 @@ func (r *Registry) SearchAllWithProgress(
 				if strings.EqualFold(p.Name(), "multisite") {
 					if ms, ok := p.(*OtaScraperProvider); ok {
 						st.SiteStats = ms.LastSiteStats()
+						for _, ss := range st.SiteStats {
+							if ss.CacheHit {
+								st.CacheHit = true
+								break
+							}
+						}
 						if note := summarizeMultisiteSites(st.SiteStats); note != "" {
 							st.Note = note
 						}

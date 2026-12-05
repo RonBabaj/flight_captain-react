@@ -671,7 +671,19 @@ def run_once(args) -> int:
             save_state(state_path, state)
             log("PASS wall cleared")
             # Mandatory: do not burst searches from this script.
-            log("post-clear: no search burst from replay script (skyPace remains)")
+            # Write quiet-until so flight-scraper skyGovernor defers gotos (rules > discipline).
+            try:
+                quiet_ms = int(os.environ.get("SCRAPER_SKY_POST_CLEAR_QUIET_MS", "300000") or "300000")
+                quiet_path = os.environ.get(
+                    "SCRAPER_SKY_QUIET_UNTIL", "/var/lib/flight-scraper/sky-quiet-until"
+                )
+                until = int(time.time() * 1000) + max(0, quiet_ms)
+                Path(quiet_path).parent.mkdir(parents=True, exist_ok=True)
+                Path(quiet_path).write_text(f"{until}\n", encoding="utf-8")
+                log(f"post-clear quiet written path={quiet_path} until_ms={until} quiet_ms={quiet_ms}")
+            except OSError as exc:
+                log(f"post-clear quiet write failed: {exc}")
+            log("post-clear: no search burst from replay script (skyGovernor quiet + skyPace)")
             return 0
         if wall_uuid:
             state["walls"][wall_uuid] = "failed"

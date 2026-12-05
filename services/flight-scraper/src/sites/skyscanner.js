@@ -13,7 +13,12 @@ const { parseRoundTripHm } = require('../localTime');
 const { pageLooksBlocked, getBlockState, urlIsCaptchaHardWall } = require('../browser/botWall');
 const { recoverSkyCaptcha, trySolvePerimeterX, pxSolveAttempts } = require('../browser/perimeterx');
 const { noteSkyscannerBlocked } = require('../warm');
-const { waitForSkyNavPace, noteSkyNavigation, skyTabMatchesSearch } = require('../browser/skyPace');
+const { skyTabMatchesSearch } = require('../browser/skyPace');
+const {
+  acquireSkyNav,
+  recordSkyNavigation,
+  noteWallQuiet,
+} = require('../browser/skyGovernor');
 
 /** Locale path segment after /transport/ for each Skyscanner TLD. */
 const FLIGHTS_PATH_BY_HOST = {
@@ -444,10 +449,10 @@ async function leaveCaptchaForSearch(page, req, config, preferFr) {
   if (!target || /captcha-v2/i.test(target)) return false;
   try {
     await gotoAndSettle(page, target, config);
-    noteSkyNavigation();
+    recordSkyNavigation(Date.now(), { countBudget: false });
   } catch {
     /* checked below */
-    noteSkyNavigation();
+    recordSkyNavigation(Date.now(), { countBudget: false });
   }
   const state = await getBlockState(page);
   return !state.hard && !state.soft;
@@ -485,10 +490,10 @@ async function ensureDatedResultsUrl(page, req, config, preferHost) {
     }
     try {
       await gotoAndSettle(page, repaired, config, { networkIdleMs: 3500 });
-      noteSkyNavigation();
+      recordSkyNavigation(Date.now(), { countBudget: false });
     } catch {
       /* captcha may interrupt — caller checks */
-      noteSkyNavigation();
+      recordSkyNavigation(Date.now(), { countBudget: false });
     }
     href = page.url();
     if (/captcha-v2/i.test(href) || (await pageLooksBlocked(page))) {
@@ -558,6 +563,7 @@ async function scrapeSkyscanner(req, config) {
           }
           endedOnWall = true;
           noteSkyscannerBlocked();
+          noteWallQuiet();
           return [];
         }
 
@@ -584,13 +590,22 @@ async function scrapeSkyscanner(req, config) {
             `[flight-scraper] sky reuse listing without goto url=${String(earlyUrl).slice(0, 120)}`,
           );
         } else {
-          await waitForSkyNavPace('sky');
+          // Governor already decided we may navigate (or governor off). Safety net:
+          // acquireSkyNav enforces quiet/budget/pace without long CDP sleeps when gated.
+          const nav = await acquireSkyNav('sky');
+          if (!nav.allowed) {
+            console.log(
+              `[flight-scraper] sky goto denied by governor reason=${nav.reason} waitMs=${nav.waitMs}`,
+            );
+            endedOnWall = false;
+            return [];
+          }
           try {
             await gotoAndSettle(page, url, config, { networkIdleMs: 3500 });
-            noteSkyNavigation();
+            recordSkyNavigation();
           } catch {
             /* captcha may interrupt navigation */
-            noteSkyNavigation();
+            recordSkyNavigation();
           }
         }
 
@@ -836,10 +851,10 @@ async function scrapeSkyscanner(req, config) {
           if (!overSkyBudget() && urlMissingSearchDates(page.url())) {
             try {
               await gotoAndSettle(page, url, config, { networkIdleMs: 3500 });
-              noteSkyNavigation();
+              recordSkyNavigation(Date.now(), { countBudget: false });
             } catch {
               /* checked below */
-              noteSkyNavigation();
+              recordSkyNavigation(Date.now(), { countBudget: false });
             }
             await clearOrBypassWall();
           }

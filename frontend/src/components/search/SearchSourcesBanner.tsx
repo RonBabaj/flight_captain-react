@@ -5,6 +5,37 @@ import { useLocale } from '../../context/LocaleContext';
 import { AppIcon } from '../AppIcon';
 import type { ProviderSearchStats, ProviderSiteStat } from '../../types';
 
+function formatRelativeAge(ms: number | undefined): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return '';
+  const ageSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (ageSec < 60) return `${ageSec}s ago`;
+  const ageMin = Math.round(ageSec / 60);
+  if (ageMin < 60) return `${ageMin}m ago`;
+  const ageHr = Math.round(ageMin / 60);
+  return `${ageHr}h ago`;
+}
+
+function formatSkyGovernorStatus(site: ProviderSiteStat): string | null {
+  const status = (site.status || '').toLowerCase();
+  if (!status) return null;
+  const last = formatRelativeAge(site.lastUpdatedAt || site.fetchedAt);
+  const waitSec =
+    site.waitMs && site.waitMs > 0 ? Math.ceil(site.waitMs / 1000) : 0;
+  if (status === 'cached' || status === 'stale') {
+    const n = site.results ?? 0;
+    if (last) return `${status}: ${n} offers, last updated ${last}`;
+    return `${status}: ${n} offers`;
+  }
+  if (status === 'paced' || status === 'queued' || status === 'quiet') {
+    if (last && (site.results ?? 0) > 0) {
+      return `updating (${status}), last updated ${last}`;
+    }
+    if (waitSec > 0) return `queued — next update ~${waitSec}s`;
+    return 'queued — updating soon';
+  }
+  return null;
+}
+
 /** User-visible slice of backend providerStats.error (ops detail without VPS jargon). */
 function formatProviderError(raw: string): string {
   let s = raw.trim();
@@ -12,6 +43,11 @@ function formatProviderError(raw: string): string {
   const lower = s.toLowerCase();
   if (lower.includes('perimeterx') || lower.includes('captcha')) {
     return 'blocked by bot protection';
+  }
+  if (/\b(paced|queued|quiet)\b/.test(lower)) {
+    const wait = lower.match(/~(\d+)s/);
+    if (wait) return `queued — next update ~${wait[1]}s`;
+    return 'queued — updating soon';
   }
   if (lower.includes('price calendar') || lower.includes('dates stripped')) {
     return 'dates not accepted (calendar)';
@@ -33,6 +69,17 @@ function formatProviderError(raw: string): string {
   return s.length > 120 ? `${s.slice(0, 117)}…` : s;
 }
 
+function isSkyGovernorInformational(site: ProviderSiteStat): boolean {
+  const status = (site.status || '').toLowerCase();
+  return (
+    status === 'paced' ||
+    status === 'queued' ||
+    status === 'quiet' ||
+    status === 'cached' ||
+    status === 'stale'
+  );
+}
+
 function labelForProvider(provider: string, t: (key: string) => string): string {
   const p = provider.toLowerCase();
   if (p === 'googleflights2' || p === 'gf2') return t('source_googleflights2');
@@ -44,15 +91,24 @@ function labelForProvider(provider: string, t: (key: string) => string): string 
 
 function hasSiteDegradation(siteStats: ProviderSiteStat[] | undefined): boolean {
   if (!siteStats?.length) return false;
-  const hasSuccess = siteStats.some((s) => (s.results ?? 0) > 0 && !s.error?.trim());
-  const hasFailure = siteStats.some((s) => !!s.error?.trim() || (s.results ?? 0) === 0);
-  return hasSuccess && hasFailure;
+  const hasSuccess = siteStats.some(
+    (s) => (s.results ?? 0) > 0 && !s.error?.trim() && !isSkyGovernorInformational(s),
+  );
+  const hasFailure = siteStats.some((s) => {
+    if (isSkyGovernorInformational(s)) return false;
+    return !!s.error?.trim() || (s.results ?? 0) === 0;
+  });
+  const hasGovernorInfo = siteStats.some((s) => isSkyGovernorInformational(s));
+  // Show banner when Sky is paced/cached even if Kiwi succeeded (honesty, not failure).
+  return (hasSuccess && hasFailure) || hasGovernorInfo;
 }
 
 function summarizeSiteStats(siteStats: ProviderSiteStat[], t: (key: string) => string): string {
   return siteStats
     .map((s) => {
       const label = labelForProvider(s.provider, t);
+      const gov = formatSkyGovernorStatus(s);
+      if (gov) return `${label}: ${gov}`;
       const err = s.error?.trim();
       if (err) return `${label}: ${formatProviderError(err)}`;
       return `${label}: ${s.results}`;

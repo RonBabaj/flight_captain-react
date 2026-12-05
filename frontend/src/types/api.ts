@@ -190,6 +190,16 @@ export interface ProviderSiteStat {
   durationMs?: number;
   results: number;
   error?: string;
+  /** Sky governor: live | cached | stale | paced | queued | quiet | error | empty */
+  status?: string;
+  cacheHit?: boolean;
+  stale?: boolean;
+  /** Unix ms when offers were scraped */
+  fetchedAt?: number;
+  lastUpdatedAt?: number;
+  /** Ms until next Sky navigation is allowed */
+  waitMs?: number;
+  note?: string;
 }
 
 export interface SearchSessionResultsResponse {
