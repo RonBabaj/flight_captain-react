@@ -325,19 +325,108 @@ def captcha_uuid_from_url(url: str) -> str | None:
     return m.group(1) if m else None
 
 
+def pick_flight_chrome_wid(windows: list[dict]) -> str | None:
+    """Choose Flight Chrome among windows sharing :99 with Facebook Chrome.
+
+    Prefer title match (Skyscanner/captcha), then gold-ish geometry 1400×900 near 0,0.
+    Never blindly take the last google-chrome id (trial-3 FAIL: picked FB at x=1450).
+    """
+    if not windows:
+        return None
+    scored = []
+    for w in windows:
+        wid = str(w.get("wid") or "")
+        if not wid:
+            continue
+        title = str(w.get("title") or "")
+        tw = int(w.get("w") or 0)
+        th = int(w.get("h") or 0)
+        tx = int(w.get("x") or 0)
+        ty = int(w.get("y") or 0)
+        if tw < 200 or th < 200:
+            continue  # skip tiny stub windows
+        score = 0
+        if re.search(r"skyscanner|captcha|fly.?fix", title, re.I):
+            score += 100
+        if re.search(r"facebook|דירות|apartment", title, re.I):
+            score -= 100
+        if abs(tw - 1400) <= 40 and abs(th - 900) <= 80:
+            score += 40
+        if tx <= 20 and ty <= 20:
+            score += 20
+        # Prefer left/primary flight pane over right FB pane
+        if tx >= 1200:
+            score -= 30
+        scored.append((score, wid, title, tw, th, tx, ty))
+    if not scored:
+        return None
+    scored.sort(key=lambda t: t[0], reverse=True)
+    best = scored[0]
+    if best[0] < 0:
+        return None
+    return best[1]
+
+
+def _xdotool_window_snapshot(display: str) -> list[dict]:
+    env = os.environ.copy()
+    env["DISPLAY"] = display
+    out = subprocess.check_output(
+        ["xdotool", "search", "--class", "google-chrome"],
+        env=env,
+        text=True,
+    ).strip()
+    windows = []
+    for wid in (w for w in out.splitlines() if w.strip()):
+        try:
+            geom = subprocess.check_output(
+                ["xdotool", "getwindowgeometry", "--shell", wid],
+                env=env,
+                text=True,
+            )
+            vals = dict(line.split("=", 1) for line in geom.splitlines() if "=" in line)
+            try:
+                title = subprocess.check_output(
+                    ["xdotool", "getwindowname", wid], env=env, text=True
+                ).strip()
+            except subprocess.CalledProcessError:
+                title = ""
+            windows.append(
+                {
+                    "wid": wid,
+                    "title": title,
+                    "w": int(vals.get("WIDTH", 0)),
+                    "h": int(vals.get("HEIGHT", 0)),
+                    "x": int(vals.get("X", 0)),
+                    "y": int(vals.get("Y", 0)),
+                }
+            )
+        except (subprocess.CalledProcessError, ValueError):
+            continue
+    return windows
+
+
 def chrome_geometry(display: str, wid: str | None = None) -> tuple[int, int, int, int]:
     env = os.environ.copy()
     env["DISPLAY"] = display
     if not wid:
-        out = subprocess.check_output(
-            ["xdotool", "search", "--class", "google-chrome"],
-            env=env,
-            text=True,
-        ).strip()
-        wids = [w for w in out.splitlines() if w.strip()]
-        if not wids:
-            raise RuntimeError("no google-chrome window on display")
-        wid = wids[-1]
+        windows = _xdotool_window_snapshot(display)
+        wid = pick_flight_chrome_wid(windows)
+        if not wid:
+            raise RuntimeError(
+                "no Flight Chrome window on display "
+                f"(candidates={[(w.get('title'), w.get('w'), w.get('h'), w.get('x')) for w in windows]})"
+            )
+        log(
+            f"chrome_wid={wid} "
+            + next(
+                (
+                    f"title={w.get('title')!r} geom={w.get('w')}x{w.get('h')}+{w.get('x')}+{w.get('y')}"
+                    for w in windows
+                    if str(w.get("wid")) == str(wid)
+                ),
+                "",
+            )
+        )
     geom = subprocess.check_output(
         ["xdotool", "getwindowgeometry", "--shell", wid],
         env=env,

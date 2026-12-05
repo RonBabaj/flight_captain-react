@@ -94,6 +94,30 @@ class TestPxX11HoldReplay(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.m.xdotool("mousemove", "--sync", 1, 2, display=":99")
 
+    def test_pick_flight_chrome_not_facebook(self):
+        windows = [
+            {"wid": "1", "title": "google-chrome-stable", "w": 10, "h": 10, "x": 10, "y": 10},
+            {
+                "wid": "16777218",
+                "title": "Skyscanner - Google Chrome",
+                "w": 1400,
+                "h": 900,
+                "x": 0,
+                "y": 0,
+            },
+            {
+                "wid": "2097154",
+                "title": "Facebook - Google Chrome",
+                "w": 945,
+                "h": 1080,
+                "x": 1450,
+                "y": 0,
+            },
+        ]
+        self.assertEqual(self.m.pick_flight_chrome_wid(windows), "16777218")
+        # last-id trap from trial 3
+        self.assertNotEqual(self.m.pick_flight_chrome_wid(windows), "2097154")
+
 
 if __name__ == "__main__":
     unittest.main()
