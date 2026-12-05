@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Lightweight read-only watcher: notice Sky captcha-v2, optionally run one X11 replay.
+# Default: observe-only unless SCRAPER_PX_X11_REPLAY=1 (or --trial once).
+# Never bursts searches. Never enables CDP Hold.
+set -euo pipefail
+
+ROOT="${FLIGHT_APP_ROOT:-/opt/apps/flight_captain-react}"
+SCRIPT="${PX_X11_REPLAY_SCRIPT:-$ROOT/scripts/vps/px-x11-hold-replay.py}"
+CDP="${SCRAPER_PX_X11_CDP:-http://127.0.0.1:9223}"
+POLL_S="${SCRAPER_PX_X11_WATCH_POLL_S:-30}"
+LOG="${SCRAPER_PX_X11_WATCH_LOG:-/var/lib/flight-scraper/px-hold-captures/x11-replay-watch.log}"
+STATE_NOTE="${SCRAPER_PX_X11_WATCH_STATE:-/var/lib/flight-scraper/px-hold-captures/x11-watch-last.json}"
+MODE="watch" # watch | trial-once
+FORCE_TRIAL=0
+
+usage() {
+  cat <<EOF
+Usage: $0 [--trial-once] [--poll SECONDS]
+  Poll Flight Chrome CDP for a single captcha-v2 tab.
+  --trial-once  run one Δt replay when a wall appears (even if flag off); then exit
+  Default watch: only injects when SCRAPER_PX_X11_REPLAY=1
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --trial-once) MODE="trial-once"; FORCE_TRIAL=1; shift ;;
+    --poll) POLL_S="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown arg: $1" >&2; usage; exit 2 ;;
+  esac
+done
+
+mkdir -p "$(dirname "$LOG")" "$(dirname "$STATE_NOTE")" 2>/dev/null || true
+
+# Load host env (flag defaults) without printing secrets.
+if [[ -f "$ROOT/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source <(grep -E '^(SCRAPER_PX_X11_REPLAY|SCRAPER_PX_X11_REPLAY_KILL|SCRAPER_PX_SOLVE_ATTEMPTS|SCRAPER_PX_X11_)=' "$ROOT/.env" 2>/dev/null || true)
+  set +a
+fi
+if [[ -f "$ROOT/backend/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source <(grep -E '^(SCRAPER_PX_X11_REPLAY|SCRAPER_PX_X11_REPLAY_KILL|SCRAPER_PX_SOLVE_ATTEMPTS|SCRAPER_PX_X11_)=' "$ROOT/backend/.env" 2>/dev/null || true)
+  set +a
+fi
+
+log() {
+  local ts
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  echo "[px-x11-watch] $ts $*" | tee -a "$LOG"
+}
+
+captcha_json() {
+  python3 - <<'PY' "$CDP"
+import json, sys, urllib.request, re
+cdp = sys.argv[1].rstrip("/")
+tabs = json.load(urllib.request.urlopen(cdp + "/json/list", timeout=5))
+caps = []
+for t in tabs:
+    if t.get("type") != "page":
+        continue
+    u = t.get("url") or ""
+    if re.search(r"captcha-v2|sttc/px/captcha", u, re.I):
+        m = re.search(r"uuid=([0-9a-fA-F-]{36})", u)
+        caps.append({"id": t.get("id"), "url": u, "uuid": m.group(1) if m else None})
+print(json.dumps({"n": len(caps), "caps": caps}))
+PY
+}
+
+log "start mode=$MODE poll=${POLL_S}s cdp=$CDP script=$SCRIPT replay_flag=${SCRAPER_PX_X11_REPLAY:-0} kill=${SCRAPER_PX_X11_REPLAY_KILL:-0}"
+
+while true; do
+  if ! info=$(captcha_json 2>/dev/null); then
+    log "cdp_unreachable"
+    sleep "$POLL_S"
+    continue
+  fi
+  n=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["n"])' <<<"$info")
+  echo "$info" >"$STATE_NOTE"
+  if [[ "$n" -eq 0 ]]; then
+    sleep "$POLL_S"
+    continue
+  fi
+  if [[ "$n" -ne 1 ]]; then
+    log "skip captcha_tabs=$n (need exactly 1)"
+    sleep "$POLL_S"
+    continue
+  fi
+
+  uuid=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["caps"][0].get("uuid") or "")' <<<"$info")
+  url=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["caps"][0]["url"][:160])' <<<"$info")
+  log "NATURAL_WALL n=1 uuid=$uuid url=$url"
+
+  enabled="${SCRAPER_PX_X11_REPLAY:-0}"
+  if [[ "$FORCE_TRIAL" -ne 1 && "$enabled" != "1" ]]; then
+    log "observe_only (SCRAPER_PX_X11_REPLAY=$enabled) — not injecting"
+    if [[ "$MODE" == "trial-once" ]]; then
+      exit 4
+    fi
+    sleep "$POLL_S"
+    continue
+  fi
+
+  extra=()
+  if [[ "$FORCE_TRIAL" -eq 1 ]]; then
+    extra+=(--force-trial)
+  fi
+
+  log "INVOKING replay force_trial=$FORCE_TRIAL"
+  set +e
+  if [[ ${#extra[@]} -gt 0 ]]; then
+    python3 "$SCRIPT" --cdp "$CDP" "${extra[@]}" 2>&1 | tee -a "$LOG"
+  else
+    python3 "$SCRIPT" --cdp "$CDP" 2>&1 | tee -a "$LOG"
+  fi
+  rc=${PIPESTATUS[0]}
+  set -e
+  log "replay_exit=$rc"
+  if [[ "$MODE" == "trial-once" ]]; then
+    exit "$rc"
+  fi
+  # After an attempt, back off a full poll cycle (script also enforces cooldown/caps).
+  sleep "$POLL_S"
+done

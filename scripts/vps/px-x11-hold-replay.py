@@ -1,0 +1,729 @@
+#!/usr/bin/env python3
+"""Δt-faithful X11 Hold replay for Sky captcha-v2 (DISPLAY=:99).
+
+Opt-in via SCRAPER_PX_X11_REPLAY=1 (default off). Never uses Playwright CDP mouse.
+Forbids xdotool --sync (trial-1 failure mode). Gold capture stays on the VPS under
+/var/lib/flight-scraper/px-hold-captures/ — not committed to git.
+
+Kill switches:
+  SCRAPER_PX_X11_REPLAY=0|unset  → refuse inject
+  SCRAPER_PX_X11_REPLAY_KILL=1   → refuse inject
+  SCRAPER_PX_SOLVE_ATTEMPTS must stay 0 (CDP Hold remains disabled)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+DEFAULT_CAPTURE_DIR = "/var/lib/flight-scraper/px-hold-captures"
+DEFAULT_SANITIZED = f"{DEFAULT_CAPTURE_DIR}/sanitized-20261204T125756Z.xi2.log"
+DEFAULT_SIDECAR = f"{DEFAULT_CAPTURE_DIR}/sidecar-20261204T125756Z.json"
+DEFAULT_LOCK_DIR = DEFAULT_CAPTURE_DIR
+DEFAULT_STATE = f"{DEFAULT_CAPTURE_DIR}/x11-replay-state.json"
+DEFAULT_DISPLAY = ":99"
+DEFAULT_CDP = "http://127.0.0.1:9223"
+GOLD_APPROACH_MS = 981
+GOLD_HOLD_MS = 7623
+GOLD_PRESS = (720.0, 598.0)
+
+MOTION_RE = re.compile(r"^EVENT type 6 \(Motion\)")
+PRESS_RE = re.compile(r"^EVENT type 4 \(ButtonPress\)")
+RELEASE_RE = re.compile(r"^EVENT type 5 \(ButtonRelease\)")
+TIME_RE = re.compile(r"^\s+time:\s+(\d+)")
+ROOT_RE = re.compile(r"^\s+root:\s+([0-9.]+)/([0-9.]+)")
+DETAIL_RE = re.compile(r"^\s+detail:\s+(\d+)")
+DEVICE_RE = re.compile(r"^\s+device:\s+(\d+)")
+VAL_RE = re.compile(r"^\s+(\d+):\s+([0-9.-]+)")
+EVENT_START = re.compile(r"^EVENT type ")
+UUID_RE = re.compile(r"uuid=([0-9a-fA-F-]{36})")
+
+
+def env_truthy(name: str, default: str = "0") -> bool:
+    return str(os.environ.get(name, default)).strip().lower() in ("1", "true", "yes", "on")
+
+
+def env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "")
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        return int(float(raw))
+    except ValueError:
+        return default
+
+
+def log(msg: str) -> None:
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print(f"[px-x11-replay] {ts} {msg}", flush=True)
+
+
+def parse_sanitized(path: str):
+    """Parse Motion preferring absolute coords (valuators when root stale)."""
+    events = []
+    cur = None
+
+    def commit():
+        nonlocal cur
+        if not cur:
+            return
+        if cur["t"] is None:
+            cur = None
+            return
+        vals = cur.get("vals") or {}
+        if 0 in vals and 1 in vals:
+            vx, vy = vals[0], vals[1]
+            if cur["x"] is None or cur["y"] is None:
+                cur["x"], cur["y"] = vx, vy
+            elif abs(cur["x"] - vx) > 0.5 or abs(cur["y"] - vy) > 0.5:
+                cur["x"], cur["y"] = vx, vy
+                cur["used_valuators"] = True
+        if cur["x"] is None or cur["y"] is None:
+            cur = None
+            return
+        if cur["kind"] in ("down", "up") and cur.get("detail") is None:
+            cur = None
+            return
+        events.append(cur)
+        cur = None
+
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if EVENT_START.match(line):
+                commit()
+                if MOTION_RE.match(line):
+                    cur = {"kind": "move", "t": None, "x": None, "y": None, "detail": None, "vals": {}}
+                elif PRESS_RE.match(line):
+                    cur = {"kind": "down", "t": None, "x": None, "y": None, "detail": None, "vals": {}}
+                elif RELEASE_RE.match(line):
+                    cur = {"kind": "up", "t": None, "x": None, "y": None, "detail": None, "vals": {}}
+                else:
+                    cur = None
+                continue
+            if cur is None:
+                continue
+            m = TIME_RE.match(line)
+            if m:
+                cur["t"] = int(m.group(1))
+                continue
+            m = ROOT_RE.match(line)
+            if m:
+                cur["x"] = float(m.group(1))
+                cur["y"] = float(m.group(2))
+                continue
+            m = DETAIL_RE.match(line)
+            if m:
+                cur["detail"] = int(m.group(1))
+                continue
+            m = DEVICE_RE.match(line)
+            if m:
+                cur["device"] = int(m.group(1))
+                continue
+            m = VAL_RE.match(line)
+            if m:
+                cur.setdefault("vals", {})[int(m.group(1))] = float(m.group(2))
+                continue
+        commit()
+    return events
+
+
+def build_plan(events):
+    steps = []
+    seen = set()
+    for e in events:
+        if e["kind"] in ("down", "up") and e.get("detail") not in (None, 1):
+            continue
+        key = (e["kind"], e["t"], round(e["x"], 2), round(e["y"], 2))
+        if key in seen:
+            continue
+        seen.add(key)
+        if steps and e["kind"] == "move" and steps[-1][0] == "move":
+            if steps[-1][2] == e["x"] and steps[-1][3] == e["y"]:
+                steps[-1][1] = e["t"]
+                continue
+        steps.append([e["kind"], e["t"], e["x"], e["y"]])
+
+    downs = [i for i, s in enumerate(steps) if s[0] == "down"]
+    ups = [i for i, s in enumerate(steps) if s[0] == "up"]
+    if not downs or not ups:
+        raise ValueError("no primary down/up in Motion stream")
+    di = downs[0]
+    ui = next((i for i in ups if i > di), None)
+    if ui is None:
+        raise ValueError("no release after press")
+    clean = []
+    for i, s in enumerate(steps):
+        if i < di and s[0] == "move":
+            clean.append(s)
+        elif i == di or i == ui:
+            clean.append(s)
+        elif di < i < ui and s[0] == "move":
+            clean.append(s)
+    press_ev = next(s for s in clean if s[0] == "down")
+    t0 = clean[0][1]
+    hold_ms = clean[-1][1] - press_ev[1]
+    return {
+        "hold_ms": hold_ms,
+        "approach_ms": press_ev[1] - t0,
+        "press": [press_ev[2], press_ev[3]],
+        "t0": t0,
+        "steps": clean,
+        "n_moves": sum(1 for s in clean if s[0] == "move"),
+        "n_down": sum(1 for s in clean if s[0] == "down"),
+        "n_up": sum(1 for s in clean if s[0] == "up"),
+        "source": "Motion absolute (valuators when root stale); no Raw*; no --sync",
+    }
+
+
+def point_in_box(x: float, y: float, box: dict, pad: float = 0.0) -> bool:
+    return (
+        box["x"] - pad <= x <= box["x"] + box["w"] + pad
+        and box["y"] - pad <= y <= box["y"] + box["h"] + pad
+    )
+
+
+def geometry_ok(press, chrome_geom, captcha_box=None, toolbar_guess=87.0, pad=24.0):
+    """press is root coords; captcha_box is CDP viewport box if available."""
+    w, h, wx, wy = chrome_geom
+    px, py = press
+    inside_win = (wx <= px < wx + w) and (wy <= py < wy + h)
+    inside_content = inside_win and (py >= wy + 80)
+    reasons = []
+    if not inside_win:
+        reasons.append("press_outside_chrome_window")
+    if not inside_content:
+        reasons.append("press_outside_content_region")
+    hit = None
+    if captcha_box:
+        # Map root → viewport by subtracting typical chrome UI height.
+        vx, vy = px - wx, py - wy - toolbar_guess
+        hit = point_in_box(vx, vy, captcha_box, pad=pad)
+        if not hit:
+            # Also try without toolbar guess (fullscreen content) and ±20px toolbar.
+            for tg in (0, 70, 87, 100, 110):
+                vx, vy = px - wx, py - wy - tg
+                if point_in_box(vx, vy, captcha_box, pad=pad):
+                    hit = True
+                    toolbar_guess = tg
+                    break
+            else:
+                reasons.append("press_misses_px_captcha_box")
+    ok = inside_win and inside_content and (hit is not False)
+    return {
+        "ok": ok and not reasons,
+        "inside_window": inside_win,
+        "inside_content": inside_content,
+        "captcha_hit": hit,
+        "toolbar_guess": toolbar_guess,
+        "reasons": reasons,
+        "press": [px, py],
+        "chrome_geom": {"w": w, "h": h, "x": wx, "y": wy},
+        "captcha_box": captcha_box,
+    }
+
+
+def load_state(path: str) -> dict:
+    p = Path(path)
+    if not p.exists():
+        return {"daily": {}, "last_fail_at": None, "last_ok_at": None, "walls": {}}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"daily": {}, "last_fail_at": None, "last_ok_at": None, "walls": {}}
+
+
+def save_state(path: str, state: dict) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+def utc_day() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def acquire_lock(lock_path: str, payload: str) -> bool:
+    Path(lock_path).parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    try:
+        fd = os.open(lock_path, flags, 0o644)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(payload)
+    return True
+
+
+def release_lock(lock_path: str) -> None:
+    try:
+        os.unlink(lock_path)
+    except FileNotFoundError:
+        pass
+
+
+def gate_enabled(require_flag: bool) -> tuple[bool, str]:
+    if env_truthy("SCRAPER_PX_X11_REPLAY_KILL", "0"):
+        return False, "kill_switch SCRAPER_PX_X11_REPLAY_KILL=1"
+    if require_flag and not env_truthy("SCRAPER_PX_X11_REPLAY", "0"):
+        return False, "SCRAPER_PX_X11_REPLAY disabled (default off)"
+    solve = env_int("SCRAPER_PX_SOLVE_ATTEMPTS", 0)
+    if solve > 0:
+        return False, f"SCRAPER_PX_SOLVE_ATTEMPTS={solve} (CDP Hold must stay 0)"
+    return True, "ok"
+
+
+def gate_cooldown_and_caps(state: dict, wall_uuid: str | None) -> tuple[bool, str]:
+    now = time.time()
+    cooldown_s = env_int("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", 6 * 3600)
+    daily_cap = env_int("SCRAPER_PX_X11_REPLAY_DAILY_CAP", 2)
+    day = utc_day()
+    used = int(state.get("daily", {}).get(day, 0))
+    if used >= daily_cap:
+        return False, f"daily_cap reached ({used}/{daily_cap})"
+    last_fail = state.get("last_fail_at")
+    if last_fail and now - float(last_fail) < cooldown_s:
+        rem = int(cooldown_s - (now - float(last_fail)))
+        return False, f"cooldown after fail ({rem}s left)"
+    if wall_uuid:
+        walls = state.get("walls") or {}
+        if walls.get(wall_uuid) in ("attempted", "failed", "cleared"):
+            return False, f"wall {wall_uuid} already attempted"
+    return True, "ok"
+
+
+def list_cdp_pages(cdp_base: str) -> list[dict]:
+    url = cdp_base.rstrip("/") + "/json/list"
+    with urllib.request.urlopen(url, timeout=5) as resp:
+        tabs = json.loads(resp.read().decode("utf-8"))
+    return [t for t in tabs if t.get("type") == "page"]
+
+
+def find_captcha_tabs(cdp_base: str) -> list[dict]:
+    out = []
+    for t in list_cdp_pages(cdp_base):
+        u = t.get("url") or ""
+        if re.search(r"captcha-v2|sttc/px/captcha", u, re.I):
+            out.append(t)
+    return out
+
+
+def activate_tab(cdp_base: str, tab_id: str) -> None:
+    url = cdp_base.rstrip("/") + "/json/activate/" + tab_id
+    with urllib.request.urlopen(url, timeout=5) as resp:
+        resp.read()
+
+
+def captcha_uuid_from_url(url: str) -> str | None:
+    m = UUID_RE.search(url or "")
+    return m.group(1) if m else None
+
+
+def pick_flight_chrome_wid(windows: list[dict]) -> str | None:
+    """Choose Flight Chrome among windows sharing :99 with Facebook Chrome.
+
+    Prefer title match (Skyscanner/captcha), then gold-ish geometry 1400×900 near 0,0.
+    Never blindly take the last google-chrome id (trial-3 FAIL: picked FB at x=1450).
+    """
+    if not windows:
+        return None
+    scored = []
+    for w in windows:
+        wid = str(w.get("wid") or "")
+        if not wid:
+            continue
+        title = str(w.get("title") or "")
+        tw = int(w.get("w") or 0)
+        th = int(w.get("h") or 0)
+        tx = int(w.get("x") or 0)
+        ty = int(w.get("y") or 0)
+        if tw < 200 or th < 200:
+            continue  # skip tiny stub windows
+        score = 0
+        if re.search(r"skyscanner|captcha|fly.?fix", title, re.I):
+            score += 100
+        if re.search(r"facebook|דירות|apartment", title, re.I):
+            score -= 100
+        if abs(tw - 1400) <= 40 and abs(th - 900) <= 80:
+            score += 40
+        if tx <= 20 and ty <= 20:
+            score += 20
+        # Prefer left/primary flight pane over right FB pane
+        if tx >= 1200:
+            score -= 30
+        scored.append((score, wid, title, tw, th, tx, ty))
+    if not scored:
+        return None
+    scored.sort(key=lambda t: t[0], reverse=True)
+    best = scored[0]
+    if best[0] < 0:
+        return None
+    return best[1]
+
+
+def _xdotool_window_snapshot(display: str) -> list[dict]:
+    env = os.environ.copy()
+    env["DISPLAY"] = display
+    out = subprocess.check_output(
+        ["xdotool", "search", "--class", "google-chrome"],
+        env=env,
+        text=True,
+    ).strip()
+    windows = []
+    for wid in (w for w in out.splitlines() if w.strip()):
+        try:
+            geom = subprocess.check_output(
+                ["xdotool", "getwindowgeometry", "--shell", wid],
+                env=env,
+                text=True,
+            )
+            vals = dict(line.split("=", 1) for line in geom.splitlines() if "=" in line)
+            try:
+                title = subprocess.check_output(
+                    ["xdotool", "getwindowname", wid], env=env, text=True
+                ).strip()
+            except subprocess.CalledProcessError:
+                title = ""
+            windows.append(
+                {
+                    "wid": wid,
+                    "title": title,
+                    "w": int(vals.get("WIDTH", 0)),
+                    "h": int(vals.get("HEIGHT", 0)),
+                    "x": int(vals.get("X", 0)),
+                    "y": int(vals.get("Y", 0)),
+                }
+            )
+        except (subprocess.CalledProcessError, ValueError):
+            continue
+    return windows
+
+
+def chrome_geometry(display: str, wid: str | None = None) -> tuple[int, int, int, int]:
+    env = os.environ.copy()
+    env["DISPLAY"] = display
+    if not wid:
+        windows = _xdotool_window_snapshot(display)
+        wid = pick_flight_chrome_wid(windows)
+        if not wid:
+            raise RuntimeError(
+                "no Flight Chrome window on display "
+                f"(candidates={[(w.get('title'), w.get('w'), w.get('h'), w.get('x')) for w in windows]})"
+            )
+        log(
+            f"chrome_wid={wid} "
+            + next(
+                (
+                    f"title={w.get('title')!r} geom={w.get('w')}x{w.get('h')}+{w.get('x')}+{w.get('y')}"
+                    for w in windows
+                    if str(w.get("wid")) == str(wid)
+                ),
+                "",
+            )
+        )
+    geom = subprocess.check_output(
+        ["xdotool", "getwindowgeometry", "--shell", wid],
+        env=env,
+        text=True,
+    )
+    vals = dict(line.split("=", 1) for line in geom.splitlines() if "=" in line)
+    return int(vals["WIDTH"]), int(vals["HEIGHT"]), int(vals["X"]), int(vals["Y"])
+
+
+def fetch_px_captcha_box(cdp_base: str) -> dict | None:
+    """Best-effort viewport box via host node+playwright in flight-scraper, else None."""
+    script = r"""
+const pw=require("playwright");
+(async()=>{
+  const b=await pw.chromium.connectOverCDP(process.env.CDP_URL);
+  const p=b.contexts().flatMap(c=>c.pages()).find(x=>(x.url()||"").includes("captcha-v2"));
+  if(!p){ console.log(JSON.stringify({ok:false})); await b.close(); return; }
+  await p.bringToFront().catch(()=>{});
+  const box=await p.evaluate(()=>{
+    const el=document.getElementById("px-captcha");
+    if(!el) return null;
+    const r=el.getBoundingClientRect();
+    return {x:r.x,y:r.y,w:r.width,h:r.height};
+  });
+  console.log(JSON.stringify({ok:true,url:p.url(),box}));
+  await b.close();
+})().catch(e=>{ console.log(JSON.stringify({ok:false,err:String(e)})); process.exit(0); });
+"""
+    # Prefer docker gateway 9224 from inside container.
+    cdp = os.environ.get("SCRAPER_PX_X11_REPLAY_CDP_DOCKER", "http://172.16.2.1:9224")
+    try:
+        proc = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "-e",
+                f"CDP_URL={cdp}",
+                "-w",
+                "/app",
+                "flight-scraper",
+                "node",
+                "-e",
+                script,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as err:
+        log(f"geometry CDP peek skipped: {err}")
+        return None
+    line = (proc.stdout or "").strip().splitlines()
+    if not line:
+        log(f"geometry CDP peek empty stderr={(proc.stderr or '')[:200]}")
+        return None
+    try:
+        data = json.loads(line[-1])
+    except json.JSONDecodeError:
+        return None
+    if not data.get("ok") or not data.get("box"):
+        return None
+    return data["box"]
+
+
+def xdotool(*args, display=DEFAULT_DISPLAY):
+    env = os.environ.copy()
+    env["DISPLAY"] = display
+    if "--sync" in args:
+        raise RuntimeError("refusing xdotool --sync")
+    subprocess.check_call(["xdotool", *map(str, args)], env=env)
+
+
+def sleep_until(t_start_wall: float, offset_ms: float):
+    target = t_start_wall + (offset_ms / 1000.0)
+    while True:
+        rem = target - time.perf_counter()
+        if rem <= 0:
+            return
+        if rem > 0.002:
+            time.sleep(rem - 0.001)
+        else:
+            while time.perf_counter() < target:
+                pass
+            return
+
+
+def inject(plan, display=DEFAULT_DISPLAY) -> dict:
+    t0 = plan["steps"][0][1]
+    wall0 = time.perf_counter()
+    log(
+        f"INJECT_START steps={len(plan['steps'])} approach_ms={plan['approach_ms']} hold_ms={plan['hold_ms']}"
+    )
+    down_wall = up_wall = None
+    for kind, t, x, y in plan["steps"]:
+        offset = t - t0
+        sleep_until(wall0, offset)
+        xi, yi = int(round(x)), int(round(y))
+        if kind == "move":
+            xdotool("mousemove", "--", xi, yi, display=display)
+        elif kind == "down":
+            xdotool("mousemove", "--", xi, yi, display=display)
+            xdotool("mousedown", "1", display=display)
+            down_wall = (time.perf_counter() - wall0) * 1000
+            log(f"DOWN {xi},{yi} at +{offset}ms wall+{down_wall:.1f}ms")
+        elif kind == "up":
+            xdotool("mousemove", "--", xi, yi, display=display)
+            xdotool("mouseup", "1", display=display)
+            up_wall = (time.perf_counter() - wall0) * 1000
+            log(f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms")
+    total = (time.perf_counter() - wall0) * 1000
+    log(f"INJECT_DONE wall_ms={total:.1f} expected={plan['steps'][-1][1] - t0}")
+    return {
+        "wall_ms": total,
+        "approach_wall_ms": down_wall,
+        "hold_wall_ms": (up_wall - down_wall) if (up_wall is not None and down_wall is not None) else None,
+        "gold_approach_ms": plan["approach_ms"],
+        "gold_hold_ms": plan["hold_ms"],
+    }
+
+
+def poll_cleared(cdp_base: str, timeout_s: float = 60.0) -> dict:
+    deadline = time.time() + timeout_s
+    last = []
+    while time.time() < deadline:
+        tabs = find_captcha_tabs(cdp_base)
+        last = [(t.get("url") or "")[:160] for t in list_cdp_pages(cdp_base)]
+        if not tabs:
+            return {"cleared": True, "tabs": last}
+        time.sleep(2.5)
+    return {"cleared": False, "tabs": last, "captcha": [(t.get("url") or "")[:160] for t in find_captcha_tabs(cdp_base)]}
+
+
+def dry_run_report(plan, chrome_geom, captcha_box=None) -> dict:
+    geo = geometry_ok(plan["press"], chrome_geom, captcha_box=captcha_box)
+    ok = (
+        plan["n_down"] == 1
+        and plan["n_up"] == 1
+        and 7000 <= plan["hold_ms"] <= 9000
+        and 500 <= plan["approach_ms"] <= 2000
+        and geo["ok"]
+    )
+    return {
+        "ok": ok,
+        "n_steps": len(plan["steps"]),
+        "n_moves": plan["n_moves"],
+        "approach_ms": plan["approach_ms"],
+        "hold_ms": plan["hold_ms"],
+        "press": plan["press"],
+        "geometry": geo,
+        "no_sync": True,
+    }
+
+
+def run_once(args) -> int:
+    require_flag = not args.force_trial
+    ok, reason = gate_enabled(require_flag=require_flag)
+    if not ok:
+        log(f"ABORT {reason}")
+        return 3
+
+    sanitized = args.sanitized
+    if not Path(sanitized).is_file():
+        log(f"ABORT missing sanitized capture {sanitized}")
+        return 3
+
+    cdp = args.cdp
+    caps = find_captcha_tabs(cdp)
+    if len(caps) != 1:
+        log(f"ABORT captcha_tabs={len(caps)} (need exactly 1)")
+        for t in caps:
+            log(f"  tab {(t.get('url') or '')[:140]}")
+        return 3
+    wall_url = caps[0].get("url") or ""
+    wall_uuid = captcha_uuid_from_url(wall_url)
+    log(f"wall uuid={wall_uuid} url={wall_url[:140]}")
+
+    state_path = args.state
+    state = load_state(state_path)
+    ok, reason = gate_cooldown_and_caps(state, wall_uuid)
+    if not ok:
+        log(f"ABORT {reason}")
+        return 3
+
+    events = parse_sanitized(sanitized)
+    plan = build_plan(events)
+    Path(args.plan_out).write_text(json.dumps(plan, indent=2), encoding="utf-8")
+
+    display = args.display
+    w, h, wx, wy = chrome_geometry(display)
+    captcha_box = None if args.skip_cdp_geometry else fetch_px_captcha_box(cdp)
+    report = dry_run_report(plan, (w, h, wx, wy), captcha_box=captcha_box)
+    log(f"DRY_RUN {json.dumps(report)}")
+    if not report["ok"]:
+        log("ABORT DRY_RUN_FAIL")
+        return 2
+    if args.dry_run:
+        log("DRY_RUN_PASS (no inject)")
+        return 0
+
+    lock_path = args.lock
+    payload = f"uuid={wall_uuid} at={datetime.now(timezone.utc).isoformat()} pid={os.getpid()}\n"
+    if not acquire_lock(lock_path, payload):
+        log(f"ABORT lock held {lock_path}")
+        return 3
+
+    day = utc_day()
+    state.setdefault("daily", {})
+    state["daily"][day] = int(state["daily"].get(day, 0)) + 1
+    if wall_uuid:
+        state.setdefault("walls", {})[wall_uuid] = "attempted"
+    save_state(state_path, state)
+
+    try:
+        activate_tab(cdp, caps[0]["id"])
+        # Focus chrome window (best effort; XTEST still targets under cursor).
+        env = os.environ.copy()
+        env["DISPLAY"] = display
+        subprocess.run(
+            ["bash", "-lc", "WID=$(xdotool search --class google-chrome | tail -1); "
+             "xdotool windowactivate \"$WID\" 2>/dev/null; xdotool windowfocus \"$WID\" 2>/dev/null; true"],
+            env=env,
+            check=False,
+        )
+        time.sleep(0.4)
+        timing = inject(plan, display=display)
+        clear = poll_cleared(cdp, timeout_s=args.clear_timeout)
+        timing.update(clear)
+        approach_ratio = (
+            timing["approach_wall_ms"] / plan["approach_ms"] if timing.get("approach_wall_ms") else None
+        )
+        hold_ratio = (
+            timing["hold_wall_ms"] / plan["hold_ms"] if timing.get("hold_wall_ms") else None
+        )
+        timing["approach_ratio"] = approach_ratio
+        timing["hold_ratio"] = hold_ratio
+        log(f"RESULT {json.dumps(timing)}")
+        if clear.get("cleared"):
+            if wall_uuid:
+                state["walls"][wall_uuid] = "cleared"
+            state["last_ok_at"] = time.time()
+            save_state(state_path, state)
+            log("PASS wall cleared")
+            # Mandatory: do not burst searches from this script.
+            log("post-clear: no search burst from replay script (skyPace remains)")
+            return 0
+        if wall_uuid:
+            state["walls"][wall_uuid] = "failed"
+        state["last_fail_at"] = time.time()
+        save_state(state_path, state)
+        log("FAIL wall still up — stop (no retry)")
+        return 1
+    finally:
+        # Keep lock as evidence of one-shot for this authorization window;
+        # rename to stamped lock so a later wall can proceed after cooldown.
+        stamped = f"{lock_path}.{utc_day()}.done"
+        try:
+            os.replace(lock_path, stamped)
+        except OSError:
+            release_lock(lock_path)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Δt-faithful X11 PX Hold replay (default-off)")
+    ap.add_argument("--sanitized", default=os.environ.get("SCRAPER_PX_X11_CAPTURE", DEFAULT_SANITIZED))
+    ap.add_argument("--sidecar", default=DEFAULT_SIDECAR)
+    ap.add_argument("--plan-out", default="/tmp/xi2-replay-plan-dt.json")
+    ap.add_argument("--state", default=os.environ.get("SCRAPER_PX_X11_STATE", DEFAULT_STATE))
+    ap.add_argument(
+        "--lock",
+        default=os.environ.get(
+            "SCRAPER_PX_X11_LOCK", f"{DEFAULT_LOCK_DIR}/replay-active.lock"
+        ),
+    )
+    ap.add_argument("--display", default=os.environ.get("DISPLAY", DEFAULT_DISPLAY) or DEFAULT_DISPLAY)
+    ap.add_argument("--cdp", default=os.environ.get("SCRAPER_PX_X11_CDP", DEFAULT_CDP))
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument(
+        "--force-trial",
+        action="store_true",
+        help="Allow inject even when SCRAPER_PX_X11_REPLAY=0 (ops trial only)",
+    )
+    ap.add_argument("--skip-cdp-geometry", action="store_true")
+    ap.add_argument("--clear-timeout", type=float, default=60.0)
+    ap.add_argument("--parse-only", action="store_true", help="Build plan and exit (unit/ops)")
+    args = ap.parse_args(argv)
+
+    if args.parse_only:
+        events = parse_sanitized(args.sanitized)
+        plan = build_plan(events)
+        print(json.dumps({k: plan[k] for k in ("approach_ms", "hold_ms", "press", "n_moves", "n_down", "n_up")}, indent=2))
+        return 0
+
+    # Ensure DISPLAY for inject path
+    os.environ.setdefault("DISPLAY", args.display)
+    return run_once(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
