@@ -19,9 +19,10 @@ operators rarely re-warm a session by hand because the **same user-data-dir** st
 3. **`FLIGHT_CHROME_FORCE=1`** only restarts the Chrome *process* onto the same `--user-data-dir`.
 4. **No residential proxy required** — leave `SCRAPER_PROXY_URL=` empty (direct egress).
 5. **Do not** call `requestSkyFreshTab()` after PerimeterX — sticky-session retry instead (`session.js`).
-6. **`SCRAPER_PX_SOLVE_ATTEMPTS=0`** — no Press&Hold automation. Captcha-v2 tabs stay open for human VNC; scrapers must not close or prune them.
+6. **`SCRAPER_PX_SOLVE_ATTEMPTS=0`** — no **CDP** Press&Hold automation. Captcha-v2 tabs stay open for human VNC (or opt-in X11 replay); scrapers must not close or prune them.
 7. **`SCRAPER_SKY_MIN_NAV_INTERVAL_MS=120000`** (default) — pace Sky `page.goto` like FB-monitor browsing; burst deep-links re-arm PX. Reused tabs already on the target dated path skip goto entirely.
 8. When UI shows “Skyscanner: blocked by bot protection”, open Flight Chrome on `:99` and Press&Hold once on the frontmost captcha tab — then re-search (no wipe, no proxy). Do not hammer Sky after Hold.
+9. **`SCRAPER_PX_X11_REPLAY=0`** (default) — optional host-side Δt-faithful replay of Ron’s gold X11 stream via `scripts/vps/px-x11-hold-replay.py` + `px-x11-hold-replay-watch.sh` on `DISPLAY=:99`. Still **not** CDP mouse. Enable only after proven replicates; daily cap + cooldown + one attempt per wall uuid; never burst searches after clear. `SCRAPER_PX_X11_REPLAY_KILL=1` hard-stops.
 
 ## Why VNC Hold clears PX and CDP mouse does not
 

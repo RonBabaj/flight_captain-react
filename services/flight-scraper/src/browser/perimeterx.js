@@ -128,7 +128,7 @@ async function trySolvePerimeterX(page) {
       /* ignore */
     }
     console.log(
-      '[flight-scraper] PX auto-hold disabled (SCRAPER_PX_SOLVE_ATTEMPTS=0) — captcha left for VNC',
+      '[flight-scraper] PX CDP auto-hold disabled (SCRAPER_PX_SOLVE_ATTEMPTS=0) — captcha left for VNC / opt-in X11 replay',
     );
     return false;
   }
