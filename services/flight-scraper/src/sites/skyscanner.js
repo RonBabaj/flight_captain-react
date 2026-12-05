@@ -788,9 +788,29 @@ async function scrapeSkyscanner(req, config) {
           }
         }
         if ((urlMissingSearchDates(page.url()) || urlLooksLikePriceCalendar(page.url())) && !(await cardsReady())) {
+          // Captcha-v2 has no dated path — do not mislabel it as "price calendar".
+          const calUrl = page.url();
+          if (urlIsCaptchaHardWall(calUrl) || (await pageLooksBlocked(page))) {
+            endedOnWall = true;
+            noteSkyscannerBlocked();
+            noteWallQuiet();
+            console.log(
+              `[flight-scraper] sky hard PX wall during date/calendar check url=${calUrl.slice(0, 160)}`,
+            );
+            return [];
+          }
           // One more host/date repair before giving up as calendar.
           await ensureDatedResultsUrl(page, req, config, preferFr);
           if (!(await cardsReady()) && urlMissingSearchDates(page.url())) {
+            if (urlIsCaptchaHardWall(page.url()) || (await pageLooksBlocked(page))) {
+              endedOnWall = true;
+              noteSkyscannerBlocked();
+              noteWallQuiet();
+              console.log(
+                `[flight-scraper] sky hard PX wall after date repair url=${page.url().slice(0, 160)}`,
+              );
+              return [];
+            }
             endedOnCalendar = true;
             console.log(`[flight-scraper] sky stuck on price calendar url=${page.url().slice(0, 160)}`);
             return [];
