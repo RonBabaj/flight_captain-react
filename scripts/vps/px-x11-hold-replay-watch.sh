@@ -108,37 +108,43 @@ while true; do
   STATE_JSON="${SCRAPER_PX_X11_STATE:-/var/lib/flight-scraper/px-hold-captures/x11-replay-state.json}"
   BUSY_FLAG="${SCRAPER_SEARCH_BUSY_FLAG:-/var/lib/flight-scraper/search-busy}"
   skip_reason=$(
-    STATE_JSON="$STATE_JSON" WALL_UUID="$uuid" BUSY_FLAG="$BUSY_FLAG" python3 - <<'PY'
-import json, os, time
+    STATE_JSON="$STATE_JSON" WALL_UUID="$uuid" BUSY_FLAG="$BUSY_FLAG" SCRIPT="$SCRIPT" python3 - <<'PY'
+import importlib.util
+import os
 from pathlib import Path
-state_path = os.environ.get("STATE_JSON") or ""
-uuid = os.environ.get("WALL_UUID") or ""
+
 busy = Path(os.environ.get("BUSY_FLAG") or "/var/lib/flight-scraper/search-busy")
 if busy.is_file():
     print("search_busy")
     raise SystemExit(0)
+
+script = os.environ.get("SCRIPT") or ""
+state_path = os.environ.get("STATE_JSON") or ""
+uuid = os.environ.get("WALL_UUID") or ""
 try:
-    st = json.loads(Path(state_path).read_text(encoding="utf-8"))
+    spec = importlib.util.spec_from_file_location("px_x11_hold_replay", script)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    st = mod.load_state(state_path)
+    ok, reason = mod.gate_cooldown_and_caps(st, uuid or None)
 except Exception:
+    print("")
+    raise SystemExit(0)
+if ok:
     print("")
     raise SystemExit(0)
 walls = st.get("walls") or {}
 if uuid and walls.get(uuid) in ("attempted", "failed", "cleared"):
     print(f"wall_already_{walls.get(uuid)}")
-    raise SystemExit(0)
-cooldown_s = int(os.environ.get("SCRAPER_PX_X11_REPLAY_COOLDOWN_S") or "21600")
-last_fail = st.get("last_fail_at")
-if last_fail and time.time() - float(last_fail) < cooldown_s:
-    rem = int(cooldown_s - (time.time() - float(last_fail)))
+elif "cooldown after fail" in reason:
+    # reason like: cooldown after fail (123s left)
+    rem = reason.split("(")[-1].split("s")[0]
     print(f"cooldown_{rem}s")
-    raise SystemExit(0)
-day = time.strftime("%Y-%m-%d", time.gmtime())
-cap = int(os.environ.get("SCRAPER_PX_X11_REPLAY_DAILY_CAP") or "2")
-used = int((st.get("daily") or {}).get(day, 0))
-if used >= cap:
-    print(f"daily_cap_{used}/{cap}")
-    raise SystemExit(0)
-print("")
+elif "window_cap" in reason or "ceiling_cap" in reason:
+    print(reason.replace(" ", "_"))
+else:
+    print(reason.replace(" ", "_"))
 PY
   )
   if [[ -n "$skip_reason" ]]; then

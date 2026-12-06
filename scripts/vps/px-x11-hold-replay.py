@@ -5,6 +5,9 @@ Opt-in via SCRAPER_PX_X11_REPLAY=1 (default off). Never uses Playwright CDP mous
 Forbids xdotool --sync (trial-1 failure mode). Gold capture stays on the VPS under
 /var/lib/flight-scraper/px-hold-captures/ — not committed to git.
 
+Rate limits (rolling, not calendar-day): default 2 attempts / 30m + 6 / 24h ceiling
+(SCRAPER_PX_X11_REPLAY_WINDOW_* / _CEILING_*). Legacy daily{} state migrates to attempts[].
+
 Kill switches:
   SCRAPER_PX_X11_REPLAY=0|unset  → refuse inject
   SCRAPER_PX_X11_REPLAY_KILL=1   → refuse inject
@@ -34,6 +37,11 @@ DEFAULT_CDP = "http://127.0.0.1:9223"
 GOLD_APPROACH_MS = 981
 GOLD_HOLD_MS = 7623
 GOLD_PRESS = (720.0, 598.0)
+# Rolling rate limits (replace calendar-day DAILY_CAP).
+DEFAULT_WINDOW_S = 30 * 60  # short window
+DEFAULT_WINDOW_CAP = 2
+DEFAULT_CEILING_S = 24 * 3600  # overall rolling ceiling
+DEFAULT_CEILING_CAP = 6
 
 MOTION_RE = re.compile(r"^EVENT type 6 \(Motion\)")
 PRESS_RE = re.compile(r"^EVENT type 4 \(ButtonPress\)")
@@ -230,14 +238,138 @@ def geometry_ok(press, chrome_geom, captcha_box=None, toolbar_guess=87.0, pad=24
     }
 
 
+def empty_state() -> dict:
+    return {"attempts": [], "last_fail_at": None, "last_ok_at": None, "walls": {}}
+
+
+def rate_limit_config() -> tuple[int, int, int, int]:
+    """Return (window_s, window_cap, ceiling_s, ceiling_cap).
+
+    Env:
+      SCRAPER_PX_X11_REPLAY_WINDOW_S / _WINDOW_CAP — short rolling window (default 2 / 30m)
+      SCRAPER_PX_X11_REPLAY_CEILING_S / _CEILING_CAP — overall rolling ceiling (default 6 / 24h)
+    Legacy SCRAPER_PX_X11_REPLAY_DAILY_CAP still feeds ceiling_cap when CEILING_CAP unset.
+    """
+    window_s = max(1, env_int("SCRAPER_PX_X11_REPLAY_WINDOW_S", DEFAULT_WINDOW_S))
+    window_cap = max(0, env_int("SCRAPER_PX_X11_REPLAY_WINDOW_CAP", DEFAULT_WINDOW_CAP))
+    ceiling_s = max(1, env_int("SCRAPER_PX_X11_REPLAY_CEILING_S", DEFAULT_CEILING_S))
+    ceiling_raw = os.environ.get("SCRAPER_PX_X11_REPLAY_CEILING_CAP", "")
+    if ceiling_raw is None or str(ceiling_raw).strip() == "":
+        # Graceful env migration: reuse old DAILY_CAP as 24h ceiling if still set.
+        legacy = os.environ.get("SCRAPER_PX_X11_REPLAY_DAILY_CAP", "")
+        if legacy is not None and str(legacy).strip() != "":
+            ceiling_cap = max(0, env_int("SCRAPER_PX_X11_REPLAY_DAILY_CAP", DEFAULT_CEILING_CAP))
+        else:
+            ceiling_cap = DEFAULT_CEILING_CAP
+    else:
+        ceiling_cap = max(0, env_int("SCRAPER_PX_X11_REPLAY_CEILING_CAP", DEFAULT_CEILING_CAP))
+    return window_s, window_cap, ceiling_s, ceiling_cap
+
+
+def _coerce_attempt_ts(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def migrate_state(state: dict | None, now: float | None = None) -> dict:
+    """Normalize state to attempts[] timestamps; migrate legacy daily{YYYY-MM-DD: n} once."""
+    now = time.time() if now is None else float(now)
+    out = empty_state() if not state else dict(state)
+    attempts: list[float] = []
+    for raw in out.get("attempts") or []:
+        ts = _coerce_attempt_ts(raw)
+        if ts is not None:
+            attempts.append(ts)
+
+    daily = out.get("daily")
+    already_migrated = bool(out.get("_daily_migrated"))
+    if isinstance(daily, dict) and daily and not already_migrated:
+        # Only synthesize when attempts[] is empty — avoid double-counting a mixed file.
+        if not attempts:
+            today = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d")
+            for day_str, count in daily.items():
+                try:
+                    n = int(count)
+                except (TypeError, ValueError):
+                    continue
+                if n <= 0:
+                    continue
+                try:
+                    day_start = datetime.strptime(str(day_str), "%Y-%m-%d").replace(
+                        tzinfo=timezone.utc
+                    )
+                except ValueError:
+                    continue
+                day_start_ts = day_start.timestamp()
+                day_end_ts = day_start_ts + 86400 - 1
+                if str(day_str) == today:
+                    # Bind short window + ceiling: space near now (oldest first).
+                    for i in range(n):
+                        attempts.append(now - (n - 1 - i) * 60.0)
+                else:
+                    # Past UTC days: park near end-of-day so they age out of 24h ceiling.
+                    for i in range(n):
+                        attempts.append(day_end_ts - (n - 1 - i))
+        out["_daily_migrated"] = True
+
+    attempts.sort()
+    # Retain a bit past the longest window so gate math stays accurate after reloads.
+    _, _, ceiling_s, _ = rate_limit_config()
+    retain_s = max(ceiling_s, DEFAULT_CEILING_S) + 3600
+    cutoff = now - retain_s
+    out["attempts"] = [t for t in attempts if t >= cutoff]
+    out.setdefault("walls", out.get("walls") or {})
+    if "last_fail_at" not in out:
+        out["last_fail_at"] = None
+    if "last_ok_at" not in out:
+        out["last_ok_at"] = None
+    return out
+
+
+def count_attempts_in_window(attempts: list, now: float, window_s: float) -> int:
+    cutoff = float(now) - float(window_s)
+    n = 0
+    for raw in attempts or []:
+        ts = _coerce_attempt_ts(raw)
+        if ts is not None and ts > cutoff:
+            n += 1
+    return n
+
+
+def record_attempt(state: dict, now: float | None = None) -> dict:
+    """Append one attempt timestamp and prune old ones. Mutates and returns state."""
+    now = time.time() if now is None else float(now)
+    state = migrate_state(state, now=now)
+    attempts = list(state.get("attempts") or [])
+    attempts.append(now)
+    _, _, ceiling_s, _ = rate_limit_config()
+    retain_s = max(ceiling_s, DEFAULT_CEILING_S) + 3600
+    cutoff = now - retain_s
+    state["attempts"] = [t for t in attempts if t >= cutoff]
+    return state
+
+
 def load_state(path: str) -> dict:
     p = Path(path)
     if not p.exists():
-        return {"daily": {}, "last_fail_at": None, "last_ok_at": None, "walls": {}}
+        return empty_state()
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        raw = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {"daily": {}, "last_fail_at": None, "last_ok_at": None, "walls": {}}
+        return empty_state()
+    if not isinstance(raw, dict):
+        return empty_state()
+    state = migrate_state(raw)
+    # Persist migration so watchers see attempts[] without waiting for an inject.
+    needs_persist = bool(state.get("_daily_migrated")) and not isinstance(raw.get("attempts"), list)
+    if needs_persist:
+        try:
+            save_state(path, state)
+        except OSError:
+            pass
+    return state
 
 
 def save_state(path: str, state: dict) -> None:
@@ -279,13 +411,15 @@ def gate_enabled(require_flag: bool) -> tuple[bool, str]:
     return True, "ok"
 
 
-def gate_cooldown_and_caps(state: dict, wall_uuid: str | None) -> tuple[bool, str]:
-    """Return (ok, reason). Prefer specific wall/cooldown reasons over daily_cap spam."""
-    now = time.time()
+def gate_cooldown_and_caps(
+    state: dict, wall_uuid: str | None, now: float | None = None
+) -> tuple[bool, str]:
+    """Return (ok, reason). Prefer wall/cooldown over window_cap/ceiling_cap spam."""
+    now = time.time() if now is None else float(now)
     cooldown_s = env_int("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", 6 * 3600)
-    daily_cap = env_int("SCRAPER_PX_X11_REPLAY_DAILY_CAP", 4)
-    day = utc_day()
-    # One attempt per wall uuid — check before daily_cap so logs stay accurate.
+    window_s, window_cap, ceiling_s, ceiling_cap = rate_limit_config()
+    state = migrate_state(state, now=now)
+    # One attempt per wall uuid — check before rate caps so logs stay accurate.
     if wall_uuid:
         walls = state.get("walls") or {}
         if walls.get(wall_uuid) in ("attempted", "failed", "cleared"):
@@ -294,9 +428,13 @@ def gate_cooldown_and_caps(state: dict, wall_uuid: str | None) -> tuple[bool, st
     if last_fail and now - float(last_fail) < cooldown_s:
         rem = int(cooldown_s - (now - float(last_fail)))
         return False, f"cooldown after fail ({rem}s left)"
-    used = int(state.get("daily", {}).get(day, 0))
-    if used >= daily_cap:
-        return False, f"daily_cap reached ({used}/{daily_cap})"
+    attempts = state.get("attempts") or []
+    used_window = count_attempts_in_window(attempts, now, window_s)
+    if used_window >= window_cap:
+        return False, f"window_cap reached ({used_window}/{window_cap} in {window_s}s)"
+    used_ceiling = count_attempts_in_window(attempts, now, ceiling_s)
+    if used_ceiling >= ceiling_cap:
+        return False, f"ceiling_cap reached ({used_ceiling}/{ceiling_cap} in {ceiling_s}s)"
     return True, "ok"
 
 
@@ -321,7 +459,7 @@ def wait_for_search_idle(timeout_s: float | None = None, poll_s: float = 2.0) ->
     """
     Wait until CDP search-busy clears so X11 Hold is not racing Kiwi/Sky CDP.
     2026-12-05 FAIL: inject overlapped sess2 Kiwi scrape; timing ratios were fine but wall stayed.
-    Does not consume daily cap / wall state — caller must wait before lock+increment.
+    Does not consume rate caps / wall state — caller must wait before lock+record.
     """
     if timeout_s is None:
         timeout_s = float(env_int("SCRAPER_PX_X11_WAIT_SEARCH_IDLE_S", 180))
@@ -667,7 +805,7 @@ def run_once(args) -> int:
         return 0
 
     # Do not inject while flight-scraper holds CDP (Kiwi/Sky) — steals focus mid-Hold.
-    # Abort without burning daily cap / wall uuid so watcher can retry when idle.
+    # Abort without burning rate caps / wall uuid so watcher can retry when idle.
     idle_ok, idle_reason = wait_for_search_idle()
     if not idle_ok:
         log(f"ABORT {idle_reason}")
@@ -679,9 +817,7 @@ def run_once(args) -> int:
         log(f"ABORT lock held {lock_path}")
         return 3
 
-    day = utc_day()
-    state.setdefault("daily", {})
-    state["daily"][day] = int(state["daily"].get(day, 0)) + 1
+    state = record_attempt(state)
     if wall_uuid:
         state.setdefault("walls", {})[wall_uuid] = "attempted"
     save_state(state_path, state)
