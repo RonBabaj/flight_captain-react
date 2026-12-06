@@ -810,6 +810,54 @@ def chrome_geometry(display: str, wid: str | None = None) -> tuple[int, int, int
     return int(vals["WIDTH"]), int(vals["HEIGHT"]), int(vals["X"]), int(vals["Y"])
 
 
+def focus_flight_chrome(display: str, wid: str | None = None) -> str | None:
+    """Raise + focus Flight Chrome — never `xdotool search | tail -1` (that picks Facebook).
+
+    Geometry already prefers Flight, but inject used a separate focus helper that still
+    took the last google-chrome id. PX Hold often requires document.hasFocus(); focusing
+    Facebook while clicking over Flight coords yields timing-perfect clears:false.
+    """
+    env = os.environ.copy()
+    env["DISPLAY"] = display
+    windows = _xdotool_window_snapshot(display)
+    target = str(wid) if wid else pick_flight_chrome_wid(windows)
+    if not target:
+        log("focus_flight_chrome: no Flight Chrome window")
+        return None
+    title = next((w.get("title") for w in windows if str(w.get("wid")) == target), "")
+
+    def _xd(args: list[str]) -> None:
+        subprocess.check_call(["xdotool", *args], env=env)
+
+    # windowactivate/focus --sync waits for the WM (safe). mousemove --sync is forbidden elsewhere.
+    for primary, fallback in (
+        (["windowactivate", "--sync", target], ["windowactivate", target]),
+        (["windowraise", target], None),
+        (["windowfocus", "--sync", target], ["windowfocus", target]),
+    ):
+        try:
+            _xd(primary)
+        except subprocess.CalledProcessError as exc:
+            if fallback:
+                try:
+                    _xd(fallback)
+                except subprocess.CalledProcessError as exc2:
+                    log(f"focus_flight_chrome {fallback[0]} failed: {exc2}")
+            else:
+                log(f"focus_flight_chrome {primary[0]} failed: {exc}")
+    focused = ""
+    try:
+        focused = subprocess.check_output(["xdotool", "getwindowfocus"], env=env, text=True).strip()
+    except subprocess.CalledProcessError:
+        focused = ""
+    ok = focused == target
+    log(
+        f"focus_flight_chrome wid={target} title={title!r} "
+        f"focus_now={focused or '?'} ok={ok}"
+    )
+    return target
+
+
 def fetch_px_captcha_box(cdp_base: str) -> dict | None:
     """Best-effort viewport box via host node+playwright in flight-scraper, else None."""
     script = r"""
@@ -990,9 +1038,28 @@ def run_once(args) -> int:
     Path(args.plan_out).write_text(json.dumps(plan, indent=2), encoding="utf-8")
 
     display = args.display
-    w, h, wx, wy = chrome_geometry(display)
+    flight_windows = _xdotool_window_snapshot(display)
+    flight_wid = pick_flight_chrome_wid(flight_windows)
+    if not flight_wid:
+        log(
+            "ABORT no Flight Chrome window "
+            f"(candidates={[(w.get('title'), w.get('w'), w.get('h'), w.get('x')) for w in flight_windows]})"
+        )
+        return 2
+    cw, ch, wx, wy = chrome_geometry(display, wid=flight_wid)
+    log(
+        f"chrome_wid={flight_wid} "
+        + next(
+            (
+                f"title={win.get('title')!r} geom={win.get('w')}x{win.get('h')}+{win.get('x')}+{win.get('y')}"
+                for win in flight_windows
+                if str(win.get("wid")) == str(flight_wid)
+            ),
+            "",
+        )
+    )
     captcha_box = None if args.skip_cdp_geometry else fetch_px_captcha_box(cdp)
-    report = dry_run_report(plan, (w, h, wx, wy), captcha_box=captcha_box)
+    report = dry_run_report(plan, (cw, ch, wx, wy), captcha_box=captcha_box)
     log(f"DRY_RUN {json.dumps(report)}")
     if not report["ok"]:
         log("ABORT DRY_RUN_FAIL")
@@ -1007,20 +1074,6 @@ def run_once(args) -> int:
     lock_path = args.lock
     lock_held = False
     rc = 1
-
-    def _focus_chrome() -> None:
-        env = os.environ.copy()
-        env["DISPLAY"] = display
-        subprocess.run(
-            [
-                "bash",
-                "-lc",
-                "WID=$(xdotool search --class google-chrome | tail -1); "
-                'xdotool windowactivate "$WID" 2>/dev/null; xdotool windowfocus "$WID" 2>/dev/null; true',
-            ],
-            env=env,
-            check=False,
-        )
 
     try:
         while True:
@@ -1076,7 +1129,8 @@ def run_once(args) -> int:
             log(f"ATTEMPT wall={wall_uuid} n={entry.get('attempts')}/{wall_cap}")
 
             activate_tab(cdp, caps_now[0]["id"])
-            _focus_chrome()
+            # Same Flight wid as geometry — never search|tail -1 (Facebook focus trap).
+            focus_flight_chrome(display, wid=flight_wid)
             time.sleep(0.4)
             timing = inject(plan, display=display)
             clear = poll_cleared(cdp, timeout_s=args.clear_timeout)
