@@ -230,6 +230,23 @@ class TestPxX11HoldReplay(unittest.TestCase):
             self.assertIn("search_busy timeout", reason2)
             os.environ.pop("SCRAPER_SEARCH_BUSY_FLAG", None)
 
+    def test_write_sky_quiet_extends_and_never_shortens(self):
+        with tempfile.TemporaryDirectory() as td:
+            quiet = str(Path(td) / "sky-quiet-until")
+            os.environ["SCRAPER_SKY_QUIET_UNTIL"] = quiet
+            os.environ["SCRAPER_SKY_POST_CLEAR_QUIET_MS"] = "60000"
+            ok, msg = self.m.write_sky_quiet("exhaust")
+            self.assertTrue(ok, msg)
+            first = int(Path(quiet).read_text(encoding="utf-8").strip())
+            # Pretend a longer quiet already exists — must not shrink.
+            Path(quiet).write_text(f"{first + 120_000}\n", encoding="utf-8")
+            ok2, _ = self.m.write_sky_quiet("exhaust")
+            self.assertTrue(ok2)
+            second = int(Path(quiet).read_text(encoding="utf-8").strip())
+            self.assertGreaterEqual(second, first + 120_000)
+            os.environ.pop("SCRAPER_SKY_QUIET_UNTIL", None)
+            os.environ.pop("SCRAPER_SKY_POST_CLEAR_QUIET_MS", None)
+
     def test_lock_exclusive(self):
         with tempfile.TemporaryDirectory() as td:
             lock = str(Path(td) / "replay.lock")

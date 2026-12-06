@@ -301,20 +301,24 @@ function recordSkyNavigation(at = Date.now(), opts = {}) {
   persistNavLog();
 }
 
-function notePostClearQuiet(at = Date.now()) {
+function extendQuietUntil(at = Date.now(), reason = 'post-clear') {
   const until = at + postClearQuietMs();
   loadQuietUntil();
   if (until > quietUntil) {
     persistQuietUntil(until);
     console.log(
-      `[flight-scraper] sky governor post-clear quiet until=${new Date(until).toISOString()} (${postClearQuietMs()}ms)`,
+      `[flight-scraper] sky governor ${reason} quiet until=${new Date(until).toISOString()} (${postClearQuietMs()}ms)`,
     );
   }
 }
 
-/** Wall detected — refuse new gotos for the post-clear quiet window (anti re-arm). */
+function notePostClearQuiet(at = Date.now()) {
+  extendQuietUntil(at, 'post-clear');
+}
+
+/** Wall detected — refuse new gotos for the quiet window (anti re-arm). */
 function noteWallQuiet(at = Date.now()) {
-  notePostClearQuiet(at);
+  extendQuietUntil(at, 'wall');
 }
 
 function getCacheEntry(key, now = Date.now()) {
