@@ -1,0 +1,10 @@
+---
+description: Own Skyscanner bot-protection blocks end-to-end without asking Ron
+alwaysApply: true
+---
+
+Whenever Skyscanner is blocked (PerimeterX captcha-v2 / "blocked by bot protection"):
+
+1. Investigate the cause yourself from VPS CDP, watcher logs, X11 replay state, and sky governor quiet/nav logs.
+2. Fix it with a PR, merge to main, wait for the production workflow to finish, and verify live (feature + that Kiwi and Google Flights still return results on one paced search).
+3. Do not ask the user to VNC-clear, manually inject, or run extra searches for you.
