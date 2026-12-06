@@ -461,6 +461,37 @@ def wall_still_up(cdp: str, wall_uuid: str | None) -> tuple[bool, list]:
     return True, caps
 
 
+def write_sky_quiet(reason: str = "post-clear") -> tuple[bool, str]:
+    """Extend sky-quiet-until so the governor defers Sky gotos (anti re-arm).
+
+    Used after a successful clear *and* after per-wall attempts are exhausted while
+    the captcha tab is still up — otherwise quiet from noteWallQuiet can expire
+    within ~1m of exhaust and the next search re-navs into the same dead wall.
+    """
+    try:
+        quiet_ms = int(os.environ.get("SCRAPER_SKY_POST_CLEAR_QUIET_MS", "300000") or "300000")
+        quiet_path = os.environ.get(
+            "SCRAPER_SKY_QUIET_UNTIL", "/var/lib/flight-scraper/sky-quiet-until"
+        )
+        until = int(time.time() * 1000) + max(0, quiet_ms)
+        # Never shorten an existing quieter window.
+        try:
+            existing = Path(quiet_path).read_text(encoding="utf-8").strip()
+            if existing:
+                until = max(until, int(float(existing)))
+        except (OSError, ValueError):
+            pass
+        Path(quiet_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(quiet_path).write_text(f"{until}\n", encoding="utf-8")
+        msg = f"{reason} quiet written path={quiet_path} until_ms={until} quiet_ms={quiet_ms}"
+        log(msg)
+        return True, msg
+    except OSError as exc:
+        msg = f"{reason} quiet write failed: {exc}"
+        log(msg)
+        return False, msg
+
+
 def load_state(path: str) -> dict:
     p = Path(path)
     if not p.exists():
@@ -991,20 +1022,6 @@ def run_once(args) -> int:
             check=False,
         )
 
-    def _write_post_clear_quiet() -> None:
-        try:
-            quiet_ms = int(os.environ.get("SCRAPER_SKY_POST_CLEAR_QUIET_MS", "300000") or "300000")
-            quiet_path = os.environ.get(
-                "SCRAPER_SKY_QUIET_UNTIL", "/var/lib/flight-scraper/sky-quiet-until"
-            )
-            until = int(time.time() * 1000) + max(0, quiet_ms)
-            Path(quiet_path).parent.mkdir(parents=True, exist_ok=True)
-            Path(quiet_path).write_text(f"{until}\n", encoding="utf-8")
-            log(f"post-clear quiet written path={quiet_path} until_ms={until} quiet_ms={quiet_ms}")
-        except OSError as exc:
-            log(f"post-clear quiet write failed: {exc}")
-        log("post-clear: no search burst from replay script (skyGovernor quiet + skyPace)")
-
     try:
         while True:
             entry = normalize_wall_entry((state.get("walls") or {}).get(wall_uuid)) if wall_uuid else {
@@ -1079,7 +1096,8 @@ def run_once(args) -> int:
                 state["last_ok_at"] = time.time()
                 save_state(state_path, state)
                 log("PASS wall cleared")
-                _write_post_clear_quiet()
+                write_sky_quiet("post-clear")
+                log("post-clear: no search burst from replay script (skyGovernor quiet + skyPace)")
                 rc = 0
                 break
 
@@ -1091,6 +1109,9 @@ def run_once(args) -> int:
             )
             if used >= wall_cap:
                 log(f"FAIL wall still up — attempts exhausted ({used}/{wall_cap})")
+                # Anti re-arm: don't let wall-detect quiet expire ~1m later and burn another Sky nav.
+                write_sky_quiet("exhaust")
+                log("exhaust: governor quiet extended; no search burst from replay script")
                 rc = 1
                 break
 
