@@ -283,7 +283,7 @@ def gate_cooldown_and_caps(state: dict, wall_uuid: str | None) -> tuple[bool, st
     """Return (ok, reason). Prefer specific wall/cooldown reasons over daily_cap spam."""
     now = time.time()
     cooldown_s = env_int("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", 6 * 3600)
-    daily_cap = env_int("SCRAPER_PX_X11_REPLAY_DAILY_CAP", 2)
+    daily_cap = env_int("SCRAPER_PX_X11_REPLAY_DAILY_CAP", 4)
     day = utc_day()
     # One attempt per wall uuid — check before daily_cap so logs stay accurate.
     if wall_uuid:

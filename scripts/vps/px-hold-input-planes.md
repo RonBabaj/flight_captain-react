@@ -43,6 +43,6 @@ Proven path (trial 2, 2026-12-05): replay Ron’s sanitized `xinput test-xi2` st
 | `scripts/vps/px-x11-hold-replay.py` | Parse gold → plan → geometry gate → one-shot XTEST inject + clear poll |
 | `scripts/vps/px-x11-hold-replay-watch.sh` | Read-only CDP poll for natural `captcha-v2`; invoke replay when `SCRAPER_PX_X11_REPLAY=1` |
 | Gold on VPS | `/var/lib/flight-scraper/px-hold-captures/sanitized-*.xi2.log` (+ sidecar) — **not** in git |
-| Flag | `SCRAPER_PX_X11_REPLAY=0` default; kill `SCRAPER_PX_X11_REPLAY_KILL=1` |
+| Flag | `SCRAPER_PX_X11_REPLAY=0` default; kill `SCRAPER_PX_X11_REPLAY_KILL=1`; `SCRAPER_PX_X11_REPLAY_DAILY_CAP` default **4** |
 
 Keep `SCRAPER_PX_SOLVE_ATTEMPTS=0`. X11 replay is a separate plane from CDP Hold.

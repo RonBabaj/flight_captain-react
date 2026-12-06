@@ -57,14 +57,14 @@ class TestPxX11HoldReplay(unittest.TestCase):
         self.assertIn("press_misses_px_captcha_box", geo["reasons"])
 
     def test_daily_cap_and_wall_once(self):
-        state = {"daily": {self.m.utc_day(): 2}, "walls": {"abc": "attempted"}}
+        state = {"daily": {self.m.utc_day(): 4}, "walls": {"abc": "attempted"}}
         ok, reason = self.m.gate_cooldown_and_caps(state, "abc")
         self.assertFalse(ok)
         # Prefer wall-once reason over daily_cap when both apply.
         self.assertIn("already attempted", reason)
-        # New wall, daily exhausted
+        # New wall, daily exhausted (default cap is 4)
         ok2, reason2 = self.m.gate_cooldown_and_caps(
-            {"daily": {self.m.utc_day(): 2}, "walls": {}}, "new"
+            {"daily": {self.m.utc_day(): 4}, "walls": {}}, "new"
         )
         self.assertFalse(ok2)
         self.assertIn("daily_cap", reason2)
