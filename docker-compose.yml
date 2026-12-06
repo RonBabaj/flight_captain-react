@@ -47,7 +47,7 @@ services:
       # Default OFF. Never enables CDP mouse. Watcher on :99 reads this from root/.env.
       SCRAPER_PX_X11_REPLAY: ${SCRAPER_PX_X11_REPLAY:-0}
       SCRAPER_PX_X11_REPLAY_KILL: ${SCRAPER_PX_X11_REPLAY_KILL:-0}
-      SCRAPER_PX_X11_REPLAY_DAILY_CAP: ${SCRAPER_PX_X11_REPLAY_DAILY_CAP:-2}
+      SCRAPER_PX_X11_REPLAY_DAILY_CAP: ${SCRAPER_PX_X11_REPLAY_DAILY_CAP:-4}
       SCRAPER_PX_X11_REPLAY_COOLDOWN_S: ${SCRAPER_PX_X11_REPLAY_COOLDOWN_S:-21600}
       # Shared with host flight-chrome-watchdog (heal request + search-busy).
       SCRAPER_CDP_HEAL_REQUEST: /var/lib/flight-scraper/cdp-heal-request
