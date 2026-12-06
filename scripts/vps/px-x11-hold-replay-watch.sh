@@ -134,11 +134,14 @@ except Exception:
 if ok:
     print("")
     raise SystemExit(0)
-walls = st.get("walls") or {}
-if uuid and walls.get(uuid) in ("attempted", "failed", "cleared"):
-    print(f"wall_already_{walls.get(uuid)}")
+if "cleared" in reason and "wall" in reason:
+    print("wall_cleared")
+elif "attempts exhausted" in reason:
+    print(reason.replace(" ", "_"))
+elif "same_wall_gap" in reason:
+    rem = reason.split("(")[-1].split("s")[0]
+    print(f"same_wall_gap_{rem}s")
 elif "cooldown after attempt" in reason or "cooldown after fail" in reason:
-    # reason like: cooldown after attempt (123s left)
     rem = reason.split("(")[-1].split("s")[0]
     print(f"cooldown_{rem}s")
 elif "window_cap" in reason or "ceiling_cap" in reason:

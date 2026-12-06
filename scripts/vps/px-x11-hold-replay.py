@@ -5,9 +5,10 @@ Opt-in via SCRAPER_PX_X11_REPLAY=1 (default off). Never uses Playwright CDP mous
 Forbids xdotool --sync (trial-1 failure mode). Gold capture stays on the VPS under
 /var/lib/flight-scraper/px-hold-captures/ — not committed to git.
 
-Rate limits (rolling, not calendar-day): default 2 attempts / 30m + 6 / 24h ceiling
-(SCRAPER_PX_X11_REPLAY_WINDOW_* / _CEILING_*) plus a short inter-attempt cooldown
-(default 180s via SCRAPER_PX_X11_REPLAY_COOLDOWN_S). Legacy daily{} → attempts[].
+Rate limits (rolling): default 3 attempts / 30m + 9 / 24h ceiling; up to 3 attempts per
+wall uuid (1 + 2 retries) while that wall stays up (stop on clear). Same-wall retries
+use a 5–10s jitter gap; a *new* wall uuid waits the 180s inter-attempt cooldown.
+Legacy daily{} → attempts[]; legacy walls string → {status, attempts}.
 
 Kill switches:
   SCRAPER_PX_X11_REPLAY=0|unset  → refuse inject
@@ -19,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -40,10 +42,13 @@ GOLD_HOLD_MS = 7623
 GOLD_PRESS = (720.0, 598.0)
 # Rolling rate limits (replace calendar-day DAILY_CAP).
 DEFAULT_WINDOW_S = 30 * 60  # short window
-DEFAULT_WINDOW_CAP = 2
+DEFAULT_WINDOW_CAP = 3  # enough for one wall's full try budget
 DEFAULT_CEILING_S = 24 * 3600  # overall rolling ceiling
-DEFAULT_CEILING_CAP = 6
-DEFAULT_COOLDOWN_S = 180  # min gap between attempts (not a multi-hour lockout)
+DEFAULT_CEILING_CAP = 9
+DEFAULT_COOLDOWN_S = 180  # gap before a *different* wall uuid
+DEFAULT_WALL_ATTEMPTS = 3  # 1 initial + 2 retries per wall uuid
+DEFAULT_SAME_WALL_GAP_MIN_S = 5  # jitter low for same-wall retries
+DEFAULT_SAME_WALL_GAP_MAX_S = 10
 
 MOTION_RE = re.compile(r"^EVENT type 6 \(Motion\)")
 PRESS_RE = re.compile(r"^EVENT type 4 \(ButtonPress\)")
@@ -248,8 +253,8 @@ def rate_limit_config() -> tuple[int, int, int, int]:
     """Return (window_s, window_cap, ceiling_s, ceiling_cap).
 
     Env:
-      SCRAPER_PX_X11_REPLAY_WINDOW_S / _WINDOW_CAP — short rolling window (default 2 / 30m)
-      SCRAPER_PX_X11_REPLAY_CEILING_S / _CEILING_CAP — overall rolling ceiling (default 6 / 24h)
+      SCRAPER_PX_X11_REPLAY_WINDOW_S / _WINDOW_CAP — short rolling window (default 3 / 30m)
+      SCRAPER_PX_X11_REPLAY_CEILING_S / _CEILING_CAP — overall rolling ceiling (default 9 / 24h)
     Legacy SCRAPER_PX_X11_REPLAY_DAILY_CAP still feeds ceiling_cap when CEILING_CAP unset.
     """
     window_s = max(1, env_int("SCRAPER_PX_X11_REPLAY_WINDOW_S", DEFAULT_WINDOW_S))
@@ -266,6 +271,67 @@ def rate_limit_config() -> tuple[int, int, int, int]:
     else:
         ceiling_cap = max(0, env_int("SCRAPER_PX_X11_REPLAY_CEILING_CAP", DEFAULT_CEILING_CAP))
     return window_s, window_cap, ceiling_s, ceiling_cap
+
+
+def wall_attempts_cap() -> int:
+    return max(1, env_int("SCRAPER_PX_X11_REPLAY_WALL_ATTEMPTS", DEFAULT_WALL_ATTEMPTS))
+
+
+def same_wall_gap_range() -> tuple[float, float]:
+    lo = float(env_int("SCRAPER_PX_X11_REPLAY_SAME_WALL_GAP_MIN_S", DEFAULT_SAME_WALL_GAP_MIN_S))
+    hi = float(env_int("SCRAPER_PX_X11_REPLAY_SAME_WALL_GAP_MAX_S", DEFAULT_SAME_WALL_GAP_MAX_S))
+    lo = max(0.0, lo)
+    hi = max(0.0, hi)
+    if hi < lo:
+        lo, hi = hi, lo
+    return lo, hi
+
+
+def choose_same_wall_gap_s(rng: random.Random | None = None) -> float:
+    """Random jitter in [min, max] for same-wall retries (env-configurable)."""
+    lo, hi = same_wall_gap_range()
+    r = rng if rng is not None else random
+    if hi <= lo:
+        return lo
+    return float(r.uniform(lo, hi))
+
+
+def normalize_wall_entry(raw) -> dict:
+    """Normalize wall record to {status, attempts, last_at?}. Legacy strings → attempts=1."""
+    if isinstance(raw, dict):
+        status = str(raw.get("status") or "failed")
+        try:
+            n = int(raw.get("attempts") or 0)
+        except (TypeError, ValueError):
+            n = 0
+        out = {"status": status, "attempts": max(0, n)}
+        last_at = _coerce_attempt_ts(raw.get("last_at"))
+        if last_at is not None:
+            out["last_at"] = last_at
+        return out
+    if raw in ("attempted", "failed", "cleared"):
+        return {"status": str(raw), "attempts": 1}
+    if raw is None:
+        return {"status": "failed", "attempts": 0}
+    return {"status": "failed", "attempts": 1}
+
+
+def migrate_walls(walls: dict | None) -> tuple[dict, bool]:
+    """Return (normalized walls, changed). Legacy one-shot strings become {status, attempts:1}."""
+    changed = False
+    out: dict = {}
+    for key, raw in (walls or {}).items():
+        if isinstance(raw, str):
+            changed = True
+        entry = normalize_wall_entry(raw)
+        if isinstance(raw, dict) and (
+            "status" not in raw or "attempts" not in raw or raw.get("attempts") != entry["attempts"]
+        ):
+            # Soft-normalize dicts that are missing keys.
+            if raw.get("status") != entry["status"] or int(raw.get("attempts") or -1) != entry["attempts"]:
+                changed = True
+        out[str(key)] = entry
+    return out, changed
 
 
 def _coerce_attempt_ts(value) -> float | None:
@@ -322,7 +388,10 @@ def migrate_state(state: dict | None, now: float | None = None) -> dict:
     retain_s = max(ceiling_s, DEFAULT_CEILING_S) + 3600
     cutoff = now - retain_s
     out["attempts"] = [t for t in attempts if t >= cutoff]
-    out.setdefault("walls", out.get("walls") or {})
+    walls_norm, walls_changed = migrate_walls(out.get("walls") or {})
+    out["walls"] = walls_norm
+    if walls_changed:
+        out["_walls_migrated"] = True
     if "last_fail_at" not in out:
         out["last_fail_at"] = None
     if "last_ok_at" not in out:
@@ -353,6 +422,45 @@ def record_attempt(state: dict, now: float | None = None) -> dict:
     return state
 
 
+def record_wall_attempt(state: dict, wall_uuid: str | None, now: float | None = None) -> dict:
+    """Record global + per-wall attempt. Sets status=attempted and bumps attempts."""
+    now = time.time() if now is None else float(now)
+    state = record_attempt(state, now=now)
+    if not wall_uuid:
+        return state
+    walls = dict(state.get("walls") or {})
+    entry = normalize_wall_entry(walls.get(wall_uuid))
+    entry["attempts"] = int(entry.get("attempts") or 0) + 1
+    entry["status"] = "attempted"
+    entry["last_at"] = now
+    walls[wall_uuid] = entry
+    state["walls"] = walls
+    return state
+
+
+def mark_wall_status(state: dict, wall_uuid: str | None, status: str) -> dict:
+    if not wall_uuid:
+        return state
+    walls = dict(state.get("walls") or {})
+    entry = normalize_wall_entry(walls.get(wall_uuid))
+    entry["status"] = status
+    walls[wall_uuid] = entry
+    state["walls"] = walls
+    return state
+
+
+def wall_still_up(cdp: str, wall_uuid: str | None) -> tuple[bool, list]:
+    """True if exactly one captcha tab and (if uuid given) it matches."""
+    caps = find_captcha_tabs(cdp)
+    if len(caps) != 1:
+        return False, caps
+    if wall_uuid:
+        got = captcha_uuid_from_url(caps[0].get("url") or "")
+        if got != wall_uuid:
+            return False, caps
+    return True, caps
+
+
 def load_state(path: str) -> dict:
     p = Path(path)
     if not p.exists():
@@ -364,8 +472,14 @@ def load_state(path: str) -> dict:
     if not isinstance(raw, dict):
         return empty_state()
     state = migrate_state(raw)
-    # Persist migration so watchers see attempts[] without waiting for an inject.
-    needs_persist = bool(state.get("_daily_migrated")) and not isinstance(raw.get("attempts"), list)
+    raw_walls = raw.get("walls") or {}
+    walls_were_strings = any(isinstance(v, str) for v in raw_walls.values())
+    # Persist migration so watchers see attempts[] / normalized walls without an inject.
+    needs_persist = (
+        (bool(state.get("_daily_migrated")) and not isinstance(raw.get("attempts"), list))
+        or walls_were_strings
+        or bool(state.get("_walls_migrated"))
+    )
     if needs_persist:
         try:
             save_state(path, state)
@@ -431,27 +545,54 @@ def last_attempt_at(state: dict) -> float | None:
     return latest
 
 
+def cooldown_required_s(state: dict, wall_uuid: str | None) -> tuple[float, str]:
+    """Gap before next attempt: short same-wall min, else 180s for a new/other wall."""
+    if wall_uuid:
+        entry = normalize_wall_entry((state.get("walls") or {}).get(wall_uuid))
+        if entry["attempts"] > 0 and entry["status"] in ("attempted", "failed"):
+            lo, _hi = same_wall_gap_range()
+            return lo, "same_wall"
+    return float(max(0, env_int("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", DEFAULT_COOLDOWN_S))), "new_wall"
+
+
+def last_relevant_attempt_at(state: dict, wall_uuid: str | None) -> float | None:
+    """For same-wall gap use that wall's last_at; otherwise global last attempt."""
+    if wall_uuid:
+        entry = normalize_wall_entry((state.get("walls") or {}).get(wall_uuid))
+        if entry["attempts"] > 0 and entry["status"] in ("attempted", "failed"):
+            if entry.get("last_at") is not None:
+                return float(entry["last_at"])
+            # Legacy one-shot string had no timestamp — prefer last_fail_at; else
+            # skip gap (wall cap / cleared still apply) so migration isn't stuck.
+            lf = _coerce_attempt_ts(state.get("last_fail_at"))
+            return float(lf) if lf is not None else None
+    return last_attempt_at(state)
+
+
 def gate_cooldown_and_caps(
     state: dict, wall_uuid: str | None, now: float | None = None
 ) -> tuple[bool, str]:
     """Return (ok, reason). Prefer wall/cooldown over window_cap/ceiling_cap spam.
 
-    Cooldown is a short global gap after *any* prior attempt (success or fail),
-    default 180s — not a multi-hour post-fail lockout. Same wall is still
-    one-shot via walls{}; pacing beyond the gap is the rolling window/ceiling.
+    Per wall: up to WALL_ATTEMPTS (default 3) while status != cleared.
+    Same-wall retries: short gap (SAME_WALL_GAP_MIN_S). New wall uuid: COOLDOWN_S (180s).
     """
     now = time.time() if now is None else float(now)
-    cooldown_s = max(0, env_int("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", DEFAULT_COOLDOWN_S))
     window_s, window_cap, ceiling_s, ceiling_cap = rate_limit_config()
+    wall_cap = wall_attempts_cap()
     state = migrate_state(state, now=now)
-    # One attempt per wall uuid — check before rate caps so logs stay accurate.
     if wall_uuid:
-        walls = state.get("walls") or {}
-        if walls.get(wall_uuid) in ("attempted", "failed", "cleared"):
-            return False, f"wall {wall_uuid} already attempted"
-    last_at = last_attempt_at(state)
-    if last_at is not None and cooldown_s > 0 and now - float(last_at) < cooldown_s:
-        rem = int(cooldown_s - (now - float(last_at)))
+        entry = normalize_wall_entry((state.get("walls") or {}).get(wall_uuid))
+        if entry["status"] == "cleared":
+            return False, f"wall {wall_uuid} cleared — no retry"
+        if entry["attempts"] >= wall_cap:
+            return False, f"wall {wall_uuid} attempts exhausted ({entry['attempts']}/{wall_cap})"
+    gap_s, gap_kind = cooldown_required_s(state, wall_uuid)
+    last_at = last_relevant_attempt_at(state, wall_uuid)
+    if last_at is not None and gap_s > 0 and now - float(last_at) < gap_s:
+        rem = max(0, int(gap_s - (now - float(last_at))))
+        if gap_kind == "same_wall":
+            return False, f"same_wall_gap ({rem}s left)"
         return False, f"cooldown after attempt ({rem}s left)"
     attempts = state.get("attempts") or []
     used_window = count_attempts_in_window(attempts, now, window_s)
@@ -829,83 +970,143 @@ def run_once(args) -> int:
         log("DRY_RUN_PASS (no inject)")
         return 0
 
-    # Do not inject while flight-scraper holds CDP (Kiwi/Sky) — steals focus mid-Hold.
-    # Abort without burning rate caps / wall uuid so watcher can retry when idle.
-    idle_ok, idle_reason = wait_for_search_idle()
-    if not idle_ok:
-        log(f"ABORT {idle_reason}")
-        return 4
-
+    # Up to WALL_ATTEMPTS on this uuid while it stays up. Same-wall retries: 5–10s
+    # jitter + search-busy wait + re-check wall. New walls are paced by gate (180s).
+    wall_cap = wall_attempts_cap()
     lock_path = args.lock
-    payload = f"uuid={wall_uuid} at={datetime.now(timezone.utc).isoformat()} pid={os.getpid()}\n"
-    if not acquire_lock(lock_path, payload):
-        log(f"ABORT lock held {lock_path}")
-        return 3
+    lock_held = False
+    rc = 1
 
-    state = record_attempt(state)
-    if wall_uuid:
-        state.setdefault("walls", {})[wall_uuid] = "attempted"
-    save_state(state_path, state)
-
-    try:
-        activate_tab(cdp, caps[0]["id"])
-        # Focus chrome window (best effort; XTEST still targets under cursor).
+    def _focus_chrome() -> None:
         env = os.environ.copy()
         env["DISPLAY"] = display
         subprocess.run(
-            ["bash", "-lc", "WID=$(xdotool search --class google-chrome | tail -1); "
-             "xdotool windowactivate \"$WID\" 2>/dev/null; xdotool windowfocus \"$WID\" 2>/dev/null; true"],
+            [
+                "bash",
+                "-lc",
+                "WID=$(xdotool search --class google-chrome | tail -1); "
+                'xdotool windowactivate "$WID" 2>/dev/null; xdotool windowfocus "$WID" 2>/dev/null; true',
+            ],
             env=env,
             check=False,
         )
-        time.sleep(0.4)
-        timing = inject(plan, display=display)
-        clear = poll_cleared(cdp, timeout_s=args.clear_timeout)
-        timing.update(clear)
-        approach_ratio = (
-            timing["approach_wall_ms"] / plan["approach_ms"] if timing.get("approach_wall_ms") else None
-        )
-        hold_ratio = (
-            timing["hold_wall_ms"] / plan["hold_ms"] if timing.get("hold_wall_ms") else None
-        )
-        timing["approach_ratio"] = approach_ratio
-        timing["hold_ratio"] = hold_ratio
-        log(f"RESULT {json.dumps(timing)}")
-        if clear.get("cleared"):
-            if wall_uuid:
-                state["walls"][wall_uuid] = "cleared"
-            state["last_ok_at"] = time.time()
-            save_state(state_path, state)
-            log("PASS wall cleared")
-            # Mandatory: do not burst searches from this script.
-            # Write quiet-until so flight-scraper skyGovernor defers gotos (rules > discipline).
-            try:
-                quiet_ms = int(os.environ.get("SCRAPER_SKY_POST_CLEAR_QUIET_MS", "300000") or "300000")
-                quiet_path = os.environ.get(
-                    "SCRAPER_SKY_QUIET_UNTIL", "/var/lib/flight-scraper/sky-quiet-until"
-                )
-                until = int(time.time() * 1000) + max(0, quiet_ms)
-                Path(quiet_path).parent.mkdir(parents=True, exist_ok=True)
-                Path(quiet_path).write_text(f"{until}\n", encoding="utf-8")
-                log(f"post-clear quiet written path={quiet_path} until_ms={until} quiet_ms={quiet_ms}")
-            except OSError as exc:
-                log(f"post-clear quiet write failed: {exc}")
-            log("post-clear: no search burst from replay script (skyGovernor quiet + skyPace)")
-            return 0
-        if wall_uuid:
-            state["walls"][wall_uuid] = "failed"
-        state["last_fail_at"] = time.time()
-        save_state(state_path, state)
-        log("FAIL wall still up — stop (no retry)")
-        return 1
-    finally:
-        # Keep lock as evidence of one-shot for this authorization window;
-        # rename to stamped lock so a later wall can proceed after cooldown.
-        stamped = f"{lock_path}.{utc_day()}.done"
+
+    def _write_post_clear_quiet() -> None:
         try:
-            os.replace(lock_path, stamped)
-        except OSError:
-            release_lock(lock_path)
+            quiet_ms = int(os.environ.get("SCRAPER_SKY_POST_CLEAR_QUIET_MS", "300000") or "300000")
+            quiet_path = os.environ.get(
+                "SCRAPER_SKY_QUIET_UNTIL", "/var/lib/flight-scraper/sky-quiet-until"
+            )
+            until = int(time.time() * 1000) + max(0, quiet_ms)
+            Path(quiet_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(quiet_path).write_text(f"{until}\n", encoding="utf-8")
+            log(f"post-clear quiet written path={quiet_path} until_ms={until} quiet_ms={quiet_ms}")
+        except OSError as exc:
+            log(f"post-clear quiet write failed: {exc}")
+        log("post-clear: no search burst from replay script (skyGovernor quiet + skyPace)")
+
+    try:
+        while True:
+            entry = normalize_wall_entry((state.get("walls") or {}).get(wall_uuid)) if wall_uuid else {
+                "status": "failed",
+                "attempts": 0,
+            }
+            if entry["status"] == "cleared":
+                log(f"ABORT wall {wall_uuid} already cleared")
+                rc = 0
+                break
+            if entry["attempts"] >= wall_cap:
+                log(f"ABORT wall attempts exhausted ({entry['attempts']}/{wall_cap})")
+                rc = 3
+                break
+
+            # Do not inject while flight-scraper holds CDP — abort without burning this try.
+            idle_ok, idle_reason = wait_for_search_idle()
+            if not idle_ok:
+                log(f"ABORT {idle_reason}")
+                rc = 4
+                break
+
+            up, caps_now = wall_still_up(cdp, wall_uuid)
+            if not up:
+                if entry["attempts"] > 0:
+                    state = mark_wall_status(state, wall_uuid, "cleared")
+                    state["last_ok_at"] = time.time()
+                    save_state(state_path, state)
+                    log("PASS wall cleared before retry (tab gone)")
+                    rc = 0
+                else:
+                    log(f"ABORT captcha_tabs={len(caps_now)} (need exactly 1 matching uuid)")
+                    rc = 3
+                break
+
+            if not lock_held:
+                payload = (
+                    f"uuid={wall_uuid} at={datetime.now(timezone.utc).isoformat()} "
+                    f"pid={os.getpid()}\n"
+                )
+                if not acquire_lock(lock_path, payload):
+                    log(f"ABORT lock held {lock_path}")
+                    rc = 3
+                    break
+                lock_held = True
+
+            state = record_wall_attempt(state, wall_uuid)
+            save_state(state_path, state)
+            entry = normalize_wall_entry((state.get("walls") or {}).get(wall_uuid)) if wall_uuid else {
+                "attempts": 1
+            }
+            log(f"ATTEMPT wall={wall_uuid} n={entry.get('attempts')}/{wall_cap}")
+
+            activate_tab(cdp, caps_now[0]["id"])
+            _focus_chrome()
+            time.sleep(0.4)
+            timing = inject(plan, display=display)
+            clear = poll_cleared(cdp, timeout_s=args.clear_timeout)
+            timing.update(clear)
+            timing["approach_ratio"] = (
+                timing["approach_wall_ms"] / plan["approach_ms"]
+                if timing.get("approach_wall_ms")
+                else None
+            )
+            timing["hold_ratio"] = (
+                timing["hold_wall_ms"] / plan["hold_ms"] if timing.get("hold_wall_ms") else None
+            )
+            log(f"RESULT {json.dumps(timing)}")
+
+            if clear.get("cleared"):
+                state = mark_wall_status(state, wall_uuid, "cleared")
+                state["last_ok_at"] = time.time()
+                save_state(state_path, state)
+                log("PASS wall cleared")
+                _write_post_clear_quiet()
+                rc = 0
+                break
+
+            state = mark_wall_status(state, wall_uuid, "failed")
+            state["last_fail_at"] = time.time()
+            save_state(state_path, state)
+            used = int(
+                normalize_wall_entry((state.get("walls") or {}).get(wall_uuid)).get("attempts") or 0
+            )
+            if used >= wall_cap:
+                log(f"FAIL wall still up — attempts exhausted ({used}/{wall_cap})")
+                rc = 1
+                break
+
+            # Same-wall retry: short jitter, then loop (re-check wall + search-busy).
+            gap = choose_same_wall_gap_s()
+            log(f"RETRY same wall in {gap:.2f}s ({used}/{wall_cap})")
+            time.sleep(gap)
+    finally:
+        if lock_held:
+            stamped = f"{lock_path}.{utc_day()}.done"
+            try:
+                os.replace(lock_path, stamped)
+            except OSError:
+                release_lock(lock_path)
+
+    return rc
 
 
 def main(argv=None) -> int:
