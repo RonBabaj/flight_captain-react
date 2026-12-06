@@ -298,6 +298,50 @@ class TestPxX11HoldReplay(unittest.TestCase):
         # last-id trap from trial 3
         self.assertNotEqual(self.m.pick_flight_chrome_wid(windows), "2097154")
 
+    def test_focus_flight_chrome_never_uses_tail_last_facebook(self):
+        """Focus must target Flight wid even when Facebook would be search|tail -1."""
+        windows = [
+            {
+                "wid": "16777218",
+                "title": "Skyscanner - Google Chrome",
+                "w": 1400,
+                "h": 900,
+                "x": 0,
+                "y": 0,
+            },
+            {
+                "wid": "2097154",
+                "title": "Facebook - Google Chrome",
+                "w": 945,
+                "h": 1080,
+                "x": 1450,
+                "y": 0,
+            },
+        ]
+        calls = []
+
+        def fake_snapshot(_display):
+            return windows
+
+        def fake_check_call(cmd, env=None):  # noqa: ARG001
+            calls.append(list(cmd))
+
+        def fake_check_output(cmd, env=None, text=False):  # noqa: ARG001
+            if cmd[:2] == ["xdotool", "getwindowfocus"]:
+                return "16777218"
+            raise AssertionError(f"unexpected check_output {cmd}")
+
+        self.m._xdotool_window_snapshot = fake_snapshot
+        self.m.subprocess.check_call = fake_check_call
+        self.m.subprocess.check_output = fake_check_output
+        wid = self.m.focus_flight_chrome(":99")
+        self.assertEqual(wid, "16777218")
+        activated = [c for c in calls if c[1] == "windowactivate"]
+        self.assertTrue(activated, calls)
+        for c in activated:
+            self.assertEqual(c[-1], "16777218")
+            self.assertNotEqual(c[-1], "2097154")
+
 
 if __name__ == "__main__":
     unittest.main()
