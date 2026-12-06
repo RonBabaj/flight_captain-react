@@ -49,11 +49,14 @@ services:
       SCRAPER_PX_X11_REPLAY_KILL: ${SCRAPER_PX_X11_REPLAY_KILL:-0}
       # Rolling rate limits (host watcher + replay script). Legacy DAILY_CAP → ceiling if CEILING unset.
       SCRAPER_PX_X11_REPLAY_WINDOW_S: ${SCRAPER_PX_X11_REPLAY_WINDOW_S:-1800}
-      SCRAPER_PX_X11_REPLAY_WINDOW_CAP: ${SCRAPER_PX_X11_REPLAY_WINDOW_CAP:-2}
+      SCRAPER_PX_X11_REPLAY_WINDOW_CAP: ${SCRAPER_PX_X11_REPLAY_WINDOW_CAP:-3}
       SCRAPER_PX_X11_REPLAY_CEILING_S: ${SCRAPER_PX_X11_REPLAY_CEILING_S:-86400}
-      SCRAPER_PX_X11_REPLAY_CEILING_CAP: ${SCRAPER_PX_X11_REPLAY_CEILING_CAP:-6}
-      # Short gap between attempts (default 3m). Rolling window/ceiling do the real pacing.
+      SCRAPER_PX_X11_REPLAY_CEILING_CAP: ${SCRAPER_PX_X11_REPLAY_CEILING_CAP:-9}
+      # Gap before a *new* wall uuid (same-wall retries use SAME_WALL_GAP_* jitter instead).
       SCRAPER_PX_X11_REPLAY_COOLDOWN_S: ${SCRAPER_PX_X11_REPLAY_COOLDOWN_S:-180}
+      SCRAPER_PX_X11_REPLAY_WALL_ATTEMPTS: ${SCRAPER_PX_X11_REPLAY_WALL_ATTEMPTS:-3}
+      SCRAPER_PX_X11_REPLAY_SAME_WALL_GAP_MIN_S: ${SCRAPER_PX_X11_REPLAY_SAME_WALL_GAP_MIN_S:-5}
+      SCRAPER_PX_X11_REPLAY_SAME_WALL_GAP_MAX_S: ${SCRAPER_PX_X11_REPLAY_SAME_WALL_GAP_MAX_S:-10}
       # Shared with host flight-chrome-watchdog (heal request + search-busy).
       SCRAPER_CDP_HEAL_REQUEST: /var/lib/flight-scraper/cdp-heal-request
       SCRAPER_SEARCH_BUSY_FLAG: /var/lib/flight-scraper/search-busy

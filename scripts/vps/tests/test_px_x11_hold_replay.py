@@ -56,93 +56,116 @@ class TestPxX11HoldReplay(unittest.TestCase):
         self.assertFalse(geo["ok"])
         self.assertIn("press_misses_px_captcha_box", geo["reasons"])
 
-    def test_wall_once_preferred_over_caps(self):
+    def test_cleared_wall_never_retries(self):
         now = 1_700_000_000.0
-        os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "180"
+        os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "0"
         state = {
-            "attempts": [now - 10, now - 5],
-            "walls": {"abc": "attempted"},
+            "attempts": [now - 10],
+            "walls": {"abc": {"status": "cleared", "attempts": 1, "last_at": now - 10}},
         }
         ok, reason = self.m.gate_cooldown_and_caps(state, "abc", now=now)
         self.assertFalse(ok)
-        # Prefer wall-once reason over cooldown/window when both apply.
-        self.assertIn("already attempted", reason)
+        self.assertIn("cleared", reason)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", None)
 
-    def test_short_cooldown_between_attempts(self):
+    def test_same_wall_vs_new_wall_gap(self):
         now = 1_700_000_000.0
         os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "180"
-        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "2"
-        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_CAP"] = "6"
-        # Recent success still blocks a *new* wall for the short gap.
-        state = {
+        os.environ["SCRAPER_PX_X11_REPLAY_SAME_WALL_GAP_MIN_S"] = "5"
+        os.environ["SCRAPER_PX_X11_REPLAY_SAME_WALL_GAP_MAX_S"] = "10"
+        os.environ["SCRAPER_PX_X11_REPLAY_WALL_ATTEMPTS"] = "3"
+        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "3"
+        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_CAP"] = "9"
+        # Same wall after a fail: short gap — blocked at +3s, allowed at +6s (>= min 5).
+        same = {
+            "attempts": [now - 3],
+            "walls": {"w1": {"status": "failed", "attempts": 1, "last_at": now - 3}},
+        }
+        ok, reason = self.m.gate_cooldown_and_caps(same, "w1", now=now)
+        self.assertFalse(ok)
+        self.assertIn("same_wall_gap", reason)
+        ok2, reason2 = self.m.gate_cooldown_and_caps(same, "w1", now=now + 3)
+        self.assertTrue(ok2, reason2)
+        # New wall after recent attempt: still needs 180s.
+        state_new = {
             "attempts": [now - 60],
             "last_ok_at": now - 60,
-            "walls": {"old": "cleared"},
+            "walls": {"old": {"status": "cleared", "attempts": 1, "last_at": now - 60}},
         }
-        ok, reason = self.m.gate_cooldown_and_caps(state, "new-wall", now=now)
-        self.assertFalse(ok)
-        self.assertIn("cooldown after attempt", reason)
-        # After 180s, new wall is allowed (window still has room).
-        ok2, reason2 = self.m.gate_cooldown_and_caps(state, "new-wall", now=now + 181)
-        self.assertTrue(ok2, reason2)
-        # Fail-only legacy last_fail_at also counts when attempts empty.
-        fail_only = {"attempts": [], "last_fail_at": now - 30, "walls": {}}
-        ok3, reason3 = self.m.gate_cooldown_and_caps(fail_only, "new", now=now)
+        ok3, reason3 = self.m.gate_cooldown_and_caps(state_new, "brand-new", now=now)
         self.assertFalse(ok3)
         self.assertIn("cooldown after attempt", reason3)
+        ok4, reason4 = self.m.gate_cooldown_and_caps(state_new, "brand-new", now=now + 181)
+        self.assertTrue(ok4, reason4)
+        # choose_same_wall_gap_s stays in [5, 10]
+        rng = __import__("random").Random(0)
+        for _ in range(20):
+            g = self.m.choose_same_wall_gap_s(rng=rng)
+            self.assertGreaterEqual(g, 5.0)
+            self.assertLessEqual(g, 10.0)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_SAME_WALL_GAP_MIN_S", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_SAME_WALL_GAP_MAX_S", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_WALL_ATTEMPTS", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_CAP", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_CAP", None)
 
-    def test_window_cap_and_rolloff(self):
+    def test_wall_attempts_cap_at_three(self):
         now = 1_700_000_000.0
         os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "0"
-        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_S"] = "1800"
-        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "2"
-        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_CAP"] = "6"
-        os.environ.pop("SCRAPER_PX_X11_REPLAY_DAILY_CAP", None)
-        # Two attempts inside the 30m window → blocked
-        state = {"attempts": [now - 600, now - 60], "walls": {}}
-        ok, reason = self.m.gate_cooldown_and_caps(state, "new", now=now)
+        os.environ["SCRAPER_PX_X11_REPLAY_WALL_ATTEMPTS"] = "3"
+        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "3"
+        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_CAP"] = "9"
+        state = {
+            "attempts": [now - 10, now - 9, now - 8],
+            "walls": {"w1": {"status": "failed", "attempts": 3, "last_at": now - 8}},
+        }
+        ok, reason = self.m.gate_cooldown_and_caps(state, "w1", now=now)
         self.assertFalse(ok)
-        self.assertIn("window_cap", reason)
-        # Oldest rolls off past 30m → allowed again
-        state_rolled = {"attempts": [now - 1801, now - 60], "walls": {}}
-        ok2, reason2 = self.m.gate_cooldown_and_caps(state_rolled, "new", now=now)
+        self.assertIn("attempts exhausted", reason)
+        # Two used → third still allowed
+        state2 = {
+            "attempts": [now - 10, now - 9],
+            "walls": {"w1": {"status": "failed", "attempts": 2, "last_at": now - 9}},
+        }
+        ok2, reason2 = self.m.gate_cooldown_and_caps(state2, "w1", now=now)
         self.assertTrue(ok2, reason2)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", None)
-        os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_S", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_WALL_ATTEMPTS", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_CAP", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_CAP", None)
 
-    def test_ceiling_cap_blocks_even_when_window_ok(self):
+    def test_window_ceiling_allow_full_wall_budget(self):
         now = 1_700_000_000.0
         os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "0"
         os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_S"] = "1800"
-        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "2"
+        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "3"
         os.environ["SCRAPER_PX_X11_REPLAY_CEILING_S"] = "86400"
-        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_CAP"] = "6"
+        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_CAP"] = "9"
         os.environ.pop("SCRAPER_PX_X11_REPLAY_DAILY_CAP", None)
-        # Only one in short window, but 6 within 24h → ceiling
-        attempts = [now - 2000 - 3600 * i for i in range(6)]
-        state = {"attempts": attempts, "walls": {}}
+        # Two prior → third still fits window=3
+        state = {"attempts": [now - 600, now - 300], "walls": {}}
         ok, reason = self.m.gate_cooldown_and_caps(state, "new", now=now)
-        self.assertFalse(ok)
-        self.assertIn("ceiling_cap", reason)
-        # One ages out of 24h → allowed
-        attempts2 = [now - 86401] + [now - 2000 - 3600 * i for i in range(5)]
-        ok2, reason2 = self.m.gate_cooldown_and_caps(
-            {"attempts": attempts2, "walls": {}}, "new", now=now
+        self.assertTrue(ok, reason)
+        # Three prior → window blocks
+        state3 = {"attempts": [now - 600, now - 300, now - 60], "walls": {}}
+        ok3, reason3 = self.m.gate_cooldown_and_caps(state3, "new", now=now)
+        self.assertFalse(ok3)
+        self.assertIn("window_cap", reason3)
+        # Ceiling 9: nine in 24h blocks even with room in a fresh short window spacing
+        attempts = [now - 2000 - 3600 * i for i in range(9)]
+        ok9, reason9 = self.m.gate_cooldown_and_caps(
+            {"attempts": attempts, "walls": {}}, "new", now=now
         )
-        self.assertTrue(ok2, reason2)
+        self.assertFalse(ok9)
+        self.assertIn("ceiling_cap", reason9)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_S", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_CAP", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_S", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_CAP", None)
 
-    def test_migrate_legacy_daily_state(self):
+    def test_migrate_legacy_daily_and_oneshot_walls(self):
         now = 1_700_000_000.0  # fixed epoch
         today = self.m.datetime.fromtimestamp(now, tz=self.m.timezone.utc).strftime("%Y-%m-%d")
         yesterday_ts = now - 86400
@@ -155,30 +178,37 @@ class TestPxX11HoldReplay(unittest.TestCase):
                 json.dumps(
                     {
                         "daily": {today: 1, yesterday: 2},
-                        "walls": {"old": "failed"},
+                        "walls": {"old": "failed", "done": "cleared"},
                         "last_fail_at": now - 90000,
                     }
                 ),
                 encoding="utf-8",
             )
-            # Freeze "now" inside migrate via load → migrate_state uses time.time();
-            # call migrate_state directly for deterministic assertions.
             raw = json.loads(Path(path).read_text(encoding="utf-8"))
             migrated = self.m.migrate_state(raw, now=now)
             self.assertTrue(migrated.get("_daily_migrated"))
+            self.assertTrue(migrated.get("_walls_migrated"))
             self.assertEqual(len(migrated["attempts"]), 3)
-            self.assertEqual(migrated["walls"]["old"], "failed")
-            # Today's synthetic attempt sits near now → counts in short window
+            self.assertEqual(migrated["walls"]["old"]["status"], "failed")
+            self.assertEqual(migrated["walls"]["old"]["attempts"], 1)
+            self.assertEqual(migrated["walls"]["done"]["status"], "cleared")
+            self.assertEqual(migrated["walls"]["done"]["attempts"], 1)
             self.assertEqual(
                 self.m.count_attempts_in_window(migrated["attempts"], now, 1800), 1
             )
-            # Persist path: load_state should rewrite file with attempts[]
-            # (use real clock; just ensure shape migration works on disk)
+            # Failed legacy wall with 1 attempt can still retry under cap=3
+            os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "0"
+            os.environ["SCRAPER_PX_X11_REPLAY_WALL_ATTEMPTS"] = "3"
+            ok, reason = self.m.gate_cooldown_and_caps(migrated, "old", now=now)
+            self.assertTrue(ok, reason)
+            os.environ.pop("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", None)
+            os.environ.pop("SCRAPER_PX_X11_REPLAY_WALL_ATTEMPTS", None)
             Path(path).write_text(json.dumps(raw), encoding="utf-8")
             loaded = self.m.load_state(path)
             self.assertIsInstance(loaded.get("attempts"), list)
             disk = json.loads(Path(path).read_text(encoding="utf-8"))
             self.assertIsInstance(disk.get("attempts"), list)
+            self.assertIsInstance(disk["walls"]["old"], dict)
             self.assertTrue(disk.get("_daily_migrated"))
 
     def test_search_busy_flag(self):
