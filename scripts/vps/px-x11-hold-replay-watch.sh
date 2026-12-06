@@ -137,8 +137,8 @@ if ok:
 walls = st.get("walls") or {}
 if uuid and walls.get(uuid) in ("attempted", "failed", "cleared"):
     print(f"wall_already_{walls.get(uuid)}")
-elif "cooldown after fail" in reason:
-    # reason like: cooldown after fail (123s left)
+elif "cooldown after attempt" in reason or "cooldown after fail" in reason:
+    # reason like: cooldown after attempt (123s left)
     rem = reason.split("(")[-1].split("s")[0]
     print(f"cooldown_{rem}s")
 elif "window_cap" in reason or "ceiling_cap" in reason:
@@ -178,7 +178,7 @@ PY
     exit "$rc"
   fi
   # After an attempt (or search_busy abort=4), back off a full poll cycle.
-  # Failed injects set cooldown — next loops will skip via state pre-check.
+  # Attempts set a short cooldown + burn wall uuid — next loops skip via state pre-check.
   if [[ "$rc" -eq 4 ]]; then
     # search still busy — retry sooner than cooldown, without burning wall uuid
     sleep "$POLL_S"

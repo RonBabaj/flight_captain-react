@@ -58,17 +58,46 @@ class TestPxX11HoldReplay(unittest.TestCase):
 
     def test_wall_once_preferred_over_caps(self):
         now = 1_700_000_000.0
+        os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "180"
         state = {
             "attempts": [now - 10, now - 5],
             "walls": {"abc": "attempted"},
         }
         ok, reason = self.m.gate_cooldown_and_caps(state, "abc", now=now)
         self.assertFalse(ok)
-        # Prefer wall-once reason over window_cap when both apply.
+        # Prefer wall-once reason over cooldown/window when both apply.
         self.assertIn("already attempted", reason)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", None)
+
+    def test_short_cooldown_between_attempts(self):
+        now = 1_700_000_000.0
+        os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "180"
+        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "2"
+        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_CAP"] = "6"
+        # Recent success still blocks a *new* wall for the short gap.
+        state = {
+            "attempts": [now - 60],
+            "last_ok_at": now - 60,
+            "walls": {"old": "cleared"},
+        }
+        ok, reason = self.m.gate_cooldown_and_caps(state, "new-wall", now=now)
+        self.assertFalse(ok)
+        self.assertIn("cooldown after attempt", reason)
+        # After 180s, new wall is allowed (window still has room).
+        ok2, reason2 = self.m.gate_cooldown_and_caps(state, "new-wall", now=now + 181)
+        self.assertTrue(ok2, reason2)
+        # Fail-only legacy last_fail_at also counts when attempts empty.
+        fail_only = {"attempts": [], "last_fail_at": now - 30, "walls": {}}
+        ok3, reason3 = self.m.gate_cooldown_and_caps(fail_only, "new", now=now)
+        self.assertFalse(ok3)
+        self.assertIn("cooldown after attempt", reason3)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_CAP", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_CAP", None)
 
     def test_window_cap_and_rolloff(self):
         now = 1_700_000_000.0
+        os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "0"
         os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_S"] = "1800"
         os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "2"
         os.environ["SCRAPER_PX_X11_REPLAY_CEILING_CAP"] = "6"
@@ -82,12 +111,14 @@ class TestPxX11HoldReplay(unittest.TestCase):
         state_rolled = {"attempts": [now - 1801, now - 60], "walls": {}}
         ok2, reason2 = self.m.gate_cooldown_and_caps(state_rolled, "new", now=now)
         self.assertTrue(ok2, reason2)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_S", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_CAP", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_CAP", None)
 
     def test_ceiling_cap_blocks_even_when_window_ok(self):
         now = 1_700_000_000.0
+        os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "0"
         os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_S"] = "1800"
         os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "2"
         os.environ["SCRAPER_PX_X11_REPLAY_CEILING_S"] = "86400"
@@ -105,6 +136,7 @@ class TestPxX11HoldReplay(unittest.TestCase):
             {"attempts": attempts2, "walls": {}}, "new", now=now
         )
         self.assertTrue(ok2, reason2)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_S", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_CAP", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_S", None)
