@@ -6,7 +6,8 @@ Forbids xdotool --sync (trial-1 failure mode). Gold capture stays on the VPS und
 /var/lib/flight-scraper/px-hold-captures/ — not committed to git.
 
 Rate limits (rolling, not calendar-day): default 2 attempts / 30m + 6 / 24h ceiling
-(SCRAPER_PX_X11_REPLAY_WINDOW_* / _CEILING_*). Legacy daily{} state migrates to attempts[].
+(SCRAPER_PX_X11_REPLAY_WINDOW_* / _CEILING_*) plus a short inter-attempt cooldown
+(default 180s via SCRAPER_PX_X11_REPLAY_COOLDOWN_S). Legacy daily{} → attempts[].
 
 Kill switches:
   SCRAPER_PX_X11_REPLAY=0|unset  → refuse inject
@@ -42,6 +43,7 @@ DEFAULT_WINDOW_S = 30 * 60  # short window
 DEFAULT_WINDOW_CAP = 2
 DEFAULT_CEILING_S = 24 * 3600  # overall rolling ceiling
 DEFAULT_CEILING_CAP = 6
+DEFAULT_COOLDOWN_S = 180  # min gap between attempts (not a multi-hour lockout)
 
 MOTION_RE = re.compile(r"^EVENT type 6 \(Motion\)")
 PRESS_RE = re.compile(r"^EVENT type 4 \(ButtonPress\)")
@@ -411,12 +413,35 @@ def gate_enabled(require_flag: bool) -> tuple[bool, str]:
     return True, "ok"
 
 
+def last_attempt_at(state: dict) -> float | None:
+    """Most recent attempt time: attempts[] preferred, else last_ok_at / last_fail_at."""
+    latest: float | None = None
+    for raw in state.get("attempts") or []:
+        ts = _coerce_attempt_ts(raw)
+        if ts is None:
+            continue
+        if latest is None or ts > latest:
+            latest = ts
+    for key in ("last_ok_at", "last_fail_at"):
+        ts = _coerce_attempt_ts(state.get(key))
+        if ts is None:
+            continue
+        if latest is None or ts > latest:
+            latest = ts
+    return latest
+
+
 def gate_cooldown_and_caps(
     state: dict, wall_uuid: str | None, now: float | None = None
 ) -> tuple[bool, str]:
-    """Return (ok, reason). Prefer wall/cooldown over window_cap/ceiling_cap spam."""
+    """Return (ok, reason). Prefer wall/cooldown over window_cap/ceiling_cap spam.
+
+    Cooldown is a short global gap after *any* prior attempt (success or fail),
+    default 180s — not a multi-hour post-fail lockout. Same wall is still
+    one-shot via walls{}; pacing beyond the gap is the rolling window/ceiling.
+    """
     now = time.time() if now is None else float(now)
-    cooldown_s = env_int("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", 6 * 3600)
+    cooldown_s = max(0, env_int("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", DEFAULT_COOLDOWN_S))
     window_s, window_cap, ceiling_s, ceiling_cap = rate_limit_config()
     state = migrate_state(state, now=now)
     # One attempt per wall uuid — check before rate caps so logs stay accurate.
@@ -424,10 +449,10 @@ def gate_cooldown_and_caps(
         walls = state.get("walls") or {}
         if walls.get(wall_uuid) in ("attempted", "failed", "cleared"):
             return False, f"wall {wall_uuid} already attempted"
-    last_fail = state.get("last_fail_at")
-    if last_fail and now - float(last_fail) < cooldown_s:
-        rem = int(cooldown_s - (now - float(last_fail)))
-        return False, f"cooldown after fail ({rem}s left)"
+    last_at = last_attempt_at(state)
+    if last_at is not None and cooldown_s > 0 and now - float(last_at) < cooldown_s:
+        rem = int(cooldown_s - (now - float(last_at)))
+        return False, f"cooldown after attempt ({rem}s left)"
     attempts = state.get("attempts") or []
     used_window = count_attempts_in_window(attempts, now, window_s)
     if used_window >= window_cap:
