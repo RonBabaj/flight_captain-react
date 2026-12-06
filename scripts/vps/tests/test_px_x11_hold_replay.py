@@ -56,18 +56,98 @@ class TestPxX11HoldReplay(unittest.TestCase):
         self.assertFalse(geo["ok"])
         self.assertIn("press_misses_px_captcha_box", geo["reasons"])
 
-    def test_daily_cap_and_wall_once(self):
-        state = {"daily": {self.m.utc_day(): 4}, "walls": {"abc": "attempted"}}
-        ok, reason = self.m.gate_cooldown_and_caps(state, "abc")
+    def test_wall_once_preferred_over_caps(self):
+        now = 1_700_000_000.0
+        state = {
+            "attempts": [now - 10, now - 5],
+            "walls": {"abc": "attempted"},
+        }
+        ok, reason = self.m.gate_cooldown_and_caps(state, "abc", now=now)
         self.assertFalse(ok)
-        # Prefer wall-once reason over daily_cap when both apply.
+        # Prefer wall-once reason over window_cap when both apply.
         self.assertIn("already attempted", reason)
-        # New wall, daily exhausted (default cap is 4)
+
+    def test_window_cap_and_rolloff(self):
+        now = 1_700_000_000.0
+        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_S"] = "1800"
+        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "2"
+        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_CAP"] = "6"
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_DAILY_CAP", None)
+        # Two attempts inside the 30m window → blocked
+        state = {"attempts": [now - 600, now - 60], "walls": {}}
+        ok, reason = self.m.gate_cooldown_and_caps(state, "new", now=now)
+        self.assertFalse(ok)
+        self.assertIn("window_cap", reason)
+        # Oldest rolls off past 30m → allowed again
+        state_rolled = {"attempts": [now - 1801, now - 60], "walls": {}}
+        ok2, reason2 = self.m.gate_cooldown_and_caps(state_rolled, "new", now=now)
+        self.assertTrue(ok2, reason2)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_S", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_CAP", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_CAP", None)
+
+    def test_ceiling_cap_blocks_even_when_window_ok(self):
+        now = 1_700_000_000.0
+        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_S"] = "1800"
+        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "2"
+        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_S"] = "86400"
+        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_CAP"] = "6"
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_DAILY_CAP", None)
+        # Only one in short window, but 6 within 24h → ceiling
+        attempts = [now - 2000 - 3600 * i for i in range(6)]
+        state = {"attempts": attempts, "walls": {}}
+        ok, reason = self.m.gate_cooldown_and_caps(state, "new", now=now)
+        self.assertFalse(ok)
+        self.assertIn("ceiling_cap", reason)
+        # One ages out of 24h → allowed
+        attempts2 = [now - 86401] + [now - 2000 - 3600 * i for i in range(5)]
         ok2, reason2 = self.m.gate_cooldown_and_caps(
-            {"daily": {self.m.utc_day(): 4}, "walls": {}}, "new"
+            {"attempts": attempts2, "walls": {}}, "new", now=now
         )
-        self.assertFalse(ok2)
-        self.assertIn("daily_cap", reason2)
+        self.assertTrue(ok2, reason2)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_S", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_CAP", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_S", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_CAP", None)
+
+    def test_migrate_legacy_daily_state(self):
+        now = 1_700_000_000.0  # fixed epoch
+        today = self.m.datetime.fromtimestamp(now, tz=self.m.timezone.utc).strftime("%Y-%m-%d")
+        yesterday_ts = now - 86400
+        yesterday = self.m.datetime.fromtimestamp(
+            yesterday_ts, tz=self.m.timezone.utc
+        ).strftime("%Y-%m-%d")
+        with tempfile.TemporaryDirectory() as td:
+            path = str(Path(td) / "x11-replay-state.json")
+            Path(path).write_text(
+                json.dumps(
+                    {
+                        "daily": {today: 1, yesterday: 2},
+                        "walls": {"old": "failed"},
+                        "last_fail_at": now - 90000,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Freeze "now" inside migrate via load → migrate_state uses time.time();
+            # call migrate_state directly for deterministic assertions.
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            migrated = self.m.migrate_state(raw, now=now)
+            self.assertTrue(migrated.get("_daily_migrated"))
+            self.assertEqual(len(migrated["attempts"]), 3)
+            self.assertEqual(migrated["walls"]["old"], "failed")
+            # Today's synthetic attempt sits near now → counts in short window
+            self.assertEqual(
+                self.m.count_attempts_in_window(migrated["attempts"], now, 1800), 1
+            )
+            # Persist path: load_state should rewrite file with attempts[]
+            # (use real clock; just ensure shape migration works on disk)
+            Path(path).write_text(json.dumps(raw), encoding="utf-8")
+            loaded = self.m.load_state(path)
+            self.assertIsInstance(loaded.get("attempts"), list)
+            disk = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertIsInstance(disk.get("attempts"), list)
+            self.assertTrue(disk.get("_daily_migrated"))
 
     def test_search_busy_flag(self):
         with tempfile.TemporaryDirectory() as td:
