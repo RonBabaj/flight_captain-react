@@ -694,6 +694,128 @@ def activate_tab(cdp_base: str, tab_id: str) -> None:
         resp.read()
 
 
+def captcha_document_focus(cdp_base: str) -> dict:
+    """Return {ok, hasFocus, visibilityState, url} for the captcha-v2 page.
+
+    Window focus (xdotool) can be correct while document.hasFocus() is false after a
+    cold Chrome restart / CDP geometry peek — PX Hold then times perfectly but never clears.
+
+    Uses a lightweight CDP WebSocket evaluate (Node global WebSocket) — NOT Playwright
+    connectOverCDP, which stole CPU and stretched approach to ~1.9× on wall edc12db0.
+    """
+    caps = find_captcha_tabs(cdp_base)
+    if len(caps) != 1:
+        return {"ok": False, "reason": f"captcha_tabs={len(caps)}"}
+    tab = caps[0]
+    ws_url = tab.get("webSocketDebuggerUrl") or ""
+    if not ws_url:
+        return {"ok": False, "reason": "no_ws"}
+    # Prefer host CDP ws; docker may need 172.16.2.1 rewrite when run inside container —
+    # we run node on the host via /usr/bin/node when possible, else docker with rewritten URL.
+    script = r"""
+const wsUrl = process.env.WS_URL;
+const ws = new WebSocket(wsUrl);
+const timer = setTimeout(() => { console.log(JSON.stringify({ok:false,err:"timeout"})); try{ws.close();}catch{}; process.exit(0); }, 8000);
+ws.onopen = () => {
+  ws.send(JSON.stringify({id:1, method:"Page.bringToFront"}));
+  ws.send(JSON.stringify({
+    id:2,
+    method:"Runtime.evaluate",
+    params:{
+      expression:"JSON.stringify({hasFocus:document.hasFocus(),visibilityState:document.visibilityState,url:location.href.slice(0,160),readyState:document.readyState,hasPx:!!document.getElementById('px-captcha')})",
+      returnByValue:true
+    }
+  }));
+};
+ws.onmessage = (ev) => {
+  try {
+    const msg = JSON.parse(ev.data);
+    if (msg.id !== 2) return;
+    clearTimeout(timer);
+    const v = msg.result && msg.result.result && msg.result.result.value;
+    const info = typeof v === "string" ? JSON.parse(v) : (v || {});
+    console.log(JSON.stringify({ok:true, ...info}));
+  } catch (e) {
+    console.log(JSON.stringify({ok:false,err:String(e)}));
+  }
+  try { ws.close(); } catch {}
+  process.exit(0);
+};
+ws.onerror = (e) => {
+  clearTimeout(timer);
+  console.log(JSON.stringify({ok:false,err:String(e && e.message || e)}));
+  process.exit(0);
+};
+"""
+    env = os.environ.copy()
+    env["WS_URL"] = ws_url
+    try:
+        proc = subprocess.run(
+            ["node", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=12,
+            check=False,
+            env=env,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as err:
+        return {"ok": False, "err": str(err)}
+    line = (proc.stdout or "").strip().splitlines()
+    if not line:
+        return {"ok": False, "err": (proc.stderr or "")[:200] or "empty"}
+    try:
+        return json.loads(line[-1])
+    except json.JSONDecodeError:
+        return {"ok": False, "err": "bad_json", "raw": line[-1][:200]}
+
+
+def ensure_captcha_document_focus(
+    cdp_base: str, tab_id: str, display: str, flight_wid: str, attempts: int = 3
+) -> dict:
+    """Activate captcha tab + Flight window until document.hasFocus() or attempts exhausted."""
+    last: dict = {}
+    for i in range(max(1, attempts)):
+        try:
+            activate_tab(cdp_base, tab_id)
+        except Exception as exc:  # noqa: BLE001 — best-effort before inject
+            log(f"ensure_focus activate_tab failed: {exc}")
+        focus_flight_chrome(display, wid=flight_wid)
+        time.sleep(0.35 + 0.15 * i)
+        last = captcha_document_focus(cdp_base)
+        log(f"ensure_focus try={i+1}/{attempts} {json.dumps(last)}")
+        if last.get("ok") and last.get("hasFocus") and last.get("visibilityState") == "visible":
+            return last
+        # CDP peek / bringToFront can steal then drop focus — re-raise window.
+        focus_flight_chrome(display, wid=flight_wid)
+        time.sleep(0.25)
+    return last
+
+
+def chrome_cold_remaining_ms() -> int:
+    """Mirror scraper cdpHeal cold window — Hold after cold restart needs extra settle."""
+    path = os.environ.get(
+        "SCRAPER_CHROME_RESTARTED_AT", "/var/lib/flight-scraper/chrome-restarted-at"
+    )
+    window_ms = env_int("SCRAPER_CHROME_COLD_MS", 15 * 60 * 1000)
+    try:
+        raw = Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return 0
+    try:
+        restarted = int(raw)
+    except ValueError:
+        try:
+            # ISO timestamp from watchdog
+            restarted = int(datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp() * 1000)
+        except ValueError:
+            return 0
+    # watchdog writes ISO; scraper may write epoch ms — handle both
+    if restarted < 10_000_000_000:  # seconds
+        restarted *= 1000
+    now = int(time.time() * 1000)
+    return max(0, (restarted + window_ms) - now)
+
+
 def captcha_uuid_from_url(url: str) -> str | None:
     m = UUID_RE.search(url or "")
     return m.group(1) if m else None
@@ -936,29 +1058,64 @@ def sleep_until(t_start_wall: float, offset_ms: float):
             return
 
 
+def _ollama_llama_pids() -> list[int]:
+    """Host llama-server PIDs (ollama) — 60%+ CPU stretches Hold approach to ~2× gold."""
+    try:
+        out = subprocess.check_output(["pgrep", "-f", "llama-server --model"], text=True)
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return []
+    pids = []
+    for line in out.splitlines():
+        line = line.strip()
+        if line.isdigit():
+            pids.append(int(line))
+    return pids
+
+
+def _signal_pids(pids: list[int], sig: int) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except OSError as exc:
+            log(f"signal {sig} pid={pid} failed: {exc}")
+
+
 def inject(plan, display=DEFAULT_DISPLAY) -> dict:
+    import signal
+
     t0 = plan["steps"][0][1]
+    # Pause ollama during the ~9s inject so Δt stays faithful (load 3+ → approach ~1.9×).
+    paused = _ollama_llama_pids() if env_truthy("SCRAPER_PX_X11_PAUSE_OLLAMA", "1") else []
+    if paused:
+        log(f"pause_ollama pids={paused}")
+        _signal_pids(paused, signal.SIGSTOP)
+        time.sleep(0.15)
     wall0 = time.perf_counter()
     log(
         f"INJECT_START steps={len(plan['steps'])} approach_ms={plan['approach_ms']} hold_ms={plan['hold_ms']}"
     )
     down_wall = up_wall = None
-    for kind, t, x, y in plan["steps"]:
-        offset = t - t0
-        sleep_until(wall0, offset)
-        xi, yi = int(round(x)), int(round(y))
-        if kind == "move":
-            xdotool("mousemove", "--", xi, yi, display=display)
-        elif kind == "down":
-            xdotool("mousemove", "--", xi, yi, display=display)
-            xdotool("mousedown", "1", display=display)
-            down_wall = (time.perf_counter() - wall0) * 1000
-            log(f"DOWN {xi},{yi} at +{offset}ms wall+{down_wall:.1f}ms")
-        elif kind == "up":
-            xdotool("mousemove", "--", xi, yi, display=display)
-            xdotool("mouseup", "1", display=display)
-            up_wall = (time.perf_counter() - wall0) * 1000
-            log(f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms")
+    try:
+        for kind, t, x, y in plan["steps"]:
+            offset = t - t0
+            sleep_until(wall0, offset)
+            xi, yi = int(round(x)), int(round(y))
+            if kind == "move":
+                xdotool("mousemove", "--", xi, yi, display=display)
+            elif kind == "down":
+                xdotool("mousemove", "--", xi, yi, display=display)
+                xdotool("mousedown", "1", display=display)
+                down_wall = (time.perf_counter() - wall0) * 1000
+                log(f"DOWN {xi},{yi} at +{offset}ms wall+{down_wall:.1f}ms")
+            elif kind == "up":
+                xdotool("mousemove", "--", xi, yi, display=display)
+                xdotool("mouseup", "1", display=display)
+                up_wall = (time.perf_counter() - wall0) * 1000
+                log(f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms")
+    finally:
+        if paused:
+            _signal_pids(paused, signal.SIGCONT)
+            log(f"resume_ollama pids={paused}")
     total = (time.perf_counter() - wall0) * 1000
     log(f"INJECT_DONE wall_ms={total:.1f} expected={plan['steps'][-1][1] - t0}")
     return {
@@ -1074,6 +1231,8 @@ def run_once(args) -> int:
     lock_path = args.lock
     lock_held = False
     rc = 1
+    focus_skips = 0
+    max_focus_skips = env_int("SCRAPER_PX_X11_FOCUS_SKIPS", 5)
 
     try:
         while True:
@@ -1121,6 +1280,40 @@ def run_once(args) -> int:
                     break
                 lock_held = True
 
+            cold_left = chrome_cold_remaining_ms()
+            if cold_left > 0:
+                # Cold Chrome after watchdog restart: widget/focus often not ready yet.
+                settle_s = min(8.0, max(1.5, cold_left / 1000.0 * 0.01))
+                log(f"cold_chrome_settle wait_s={settle_s:.2f} cold_remaining_ms={cold_left}")
+                time.sleep(settle_s)
+
+            # Prove document focus BEFORE burning a wall attempt (xdotool ok is not enough).
+            # Heavy Playwright CDP peek here — then settle so inject Δt stays faithful.
+            focus_info = ensure_captcha_document_focus(
+                cdp, caps_now[0]["id"], display, flight_wid, attempts=3
+            )
+            if not (
+                focus_info.get("ok")
+                and focus_info.get("hasFocus")
+                and focus_info.get("visibilityState") == "visible"
+            ):
+                focus_skips += 1
+                log(
+                    "SKIP attempt — captcha document not focused "
+                    f"(window may be ok) skips={focus_skips}/{max_focus_skips}: {json.dumps(focus_info)}"
+                )
+                if focus_skips >= max_focus_skips:
+                    log("ABORT focus never acquired — not burning wall attempts")
+                    rc = 2
+                    break
+                # Short gap then re-check wall; do not increment attempts.
+                time.sleep(choose_same_wall_gap_s())
+                continue
+
+            # Let CDP/Playwright teardown finish — peek right before mousedown stretched
+            # approach to ~1.8× gold on edc12db0 and shortened the hold.
+            time.sleep(0.4)
+
             state = record_wall_attempt(state, wall_uuid)
             save_state(state_path, state)
             entry = normalize_wall_entry((state.get("walls") or {}).get(wall_uuid)) if wall_uuid else {
@@ -1128,10 +1321,13 @@ def run_once(args) -> int:
             }
             log(f"ATTEMPT wall={wall_uuid} n={entry.get('attempts')}/{wall_cap}")
 
-            activate_tab(cdp, caps_now[0]["id"])
-            # Same Flight wid as geometry — never search|tail -1 (Facebook focus trap).
+            # Light re-assert only (no Playwright) immediately before inject.
+            try:
+                activate_tab(cdp, caps_now[0]["id"])
+            except Exception as exc:  # noqa: BLE001
+                log(f"pre-inject activate_tab failed: {exc}")
             focus_flight_chrome(display, wid=flight_wid)
-            time.sleep(0.4)
+            time.sleep(0.25)
             timing = inject(plan, display=display)
             clear = poll_cleared(cdp, timeout_s=args.clear_timeout)
             timing.update(clear)
