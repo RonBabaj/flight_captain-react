@@ -46,6 +46,8 @@ const s = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 6,
     marginTop: 6,
+    maxWidth: '100%',
+    alignSelf: 'stretch',
   },
   rowRtl: {
     justifyContent: 'flex-end',
@@ -57,6 +59,7 @@ const s = StyleSheet.create({
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     maxWidth: '100%',
+    flexShrink: 1,
   },
   text: { fontSize: 11, fontWeight: '500' },
 });

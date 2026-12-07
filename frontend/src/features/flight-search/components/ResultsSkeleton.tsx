@@ -54,9 +54,10 @@ function LegJourneyPreview({ theme }: { theme: Theme }) {
           <Bone theme={theme} width={32} height={10} style={{ marginTop: 4 }} />
         </View>
       </View>
-      <View style={sk.metaRow}>
-        <Bone theme={theme} width={44} height={10} />
-        <Bone theme={theme} width={56} height={22} radius={6} />
+      <View style={sk.chipRow}>
+        <Bone theme={theme} width={72} height={28} radius={8} />
+        <Bone theme={theme} width={72} height={28} radius={8} />
+        <Bone theme={theme} width={72} height={28} radius={8} />
       </View>
     </View>
   );
@@ -162,7 +163,7 @@ const sk = StyleSheet.create({
   journeyRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   timeCol: { width: 56 },
   railCol: { flex: 1, minWidth: 40, alignItems: 'center', paddingVertical: 2 },
-  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 8 },
   row2: {
     flexDirection: 'row',
     alignItems: 'center',

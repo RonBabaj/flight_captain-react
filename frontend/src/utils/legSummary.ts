@@ -124,9 +124,13 @@ export function formatLayoverPreview(
   return parts.join(', ');
 }
 
-/** Mid-rail label: Direct / connection unclear, or stop count + total connection time. */
+/**
+ * Mid-rail label: Direct / connection unclear, or stop count + total leg duration.
+ * Per-airport wait times stay on LayoverChips — do not put summed layover minutes here
+ * (that reads like trip duration and conflicts with the chips).
+ */
 export function railConnectionLabel(
-  summary: Pick<LegPreviewSummary, 'stopsCount' | 'layovers'>,
+  summary: Pick<LegPreviewSummary, 'stopsCount' | 'durationMinutes'>,
   t: (key: string) => string,
   opts?: { selfTransfer?: boolean },
 ): string {
@@ -135,10 +139,7 @@ export function railConnectionLabel(
 
   if (stops <= 0) return stopsLabel;
 
-  const connectionMinutes = (summary.layovers || [])
-    .map((lo) => Math.max(0, lo.minutes || 0))
-    .reduce((sum, m) => sum + m, 0);
-
-  if (connectionMinutes <= 0) return stopsLabel;
-  return `${stopsLabel} · ${formatDuration(connectionMinutes)}`;
+  const durationMinutes = Math.max(0, summary.durationMinutes || 0);
+  if (durationMinutes <= 0) return stopsLabel;
+  return `${stopsLabel} · ${formatDuration(durationMinutes)}`;
 }

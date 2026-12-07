@@ -12,7 +12,6 @@ import { isolateLTR } from '../utils/bidi';
 export function JourneyRouteBar({
   summary,
   theme,
-  isRTL,
   timeDisplay,
   locale,
   t,
@@ -20,6 +19,7 @@ export function JourneyRouteBar({
 }: {
   summary: LegPreviewSummary;
   theme: Theme;
+  /** Kept for call-site compatibility; origin→destination never mirrors for RTL. */
   isRTL?: boolean;
   timeDisplay: FlightTimeDisplayMode;
   locale: string;
@@ -33,10 +33,8 @@ export function JourneyRouteBar({
   const dest = summary.destination?.toUpperCase() || '—';
   const midLabel = railConnectionLabel(summary, t, { selfTransfer });
 
-  const row = isRTL ? s.rowRtl : s.row;
-
   return (
-    <View style={row} accessibilityRole="summary">
+    <View style={s.row} accessibilityRole="summary">
       <View style={s.end}>
         <Text style={[s.time, { color: theme.text, fontFamily: theme.fontDisplay }]}>{dep}</Text>
         <Text style={[s.code, { color: theme.textMuted, fontFamily: theme.fontDisplay }]}>{isolateLTR(origin)}</Text>
@@ -46,7 +44,7 @@ export function JourneyRouteBar({
         <View style={s.railTrack}>
           <Text
             style={[s.railMeta, { color: theme.textMuted, fontFamily: theme.fontBody }]}
-            numberOfLines={1}
+            numberOfLines={2}
           >
             {isolateLTR(midLabel)}
           </Text>
@@ -74,18 +72,16 @@ const s = StyleSheet.create({
     gap: 10,
     marginTop: 2,
     marginBottom: 2,
+    maxWidth: '100%',
   },
-  rowRtl: {
-    flexDirection: 'row-reverse',
-  },
-  end: { minWidth: 52, alignItems: 'flex-start' },
+  end: { minWidth: 52, alignItems: 'flex-start', flexShrink: 0 },
   endRight: { alignItems: 'flex-end' },
   time: { fontSize: 20, fontWeight: '700', fontVariant: ['tabular-nums'] as any, letterSpacing: -0.15 },
   offset: { fontSize: 13, fontWeight: '600' },
   code: { fontSize: 13, fontWeight: '700', marginTop: 2, letterSpacing: 0.4 },
   railWrap: {
     flex: 1,
-    minWidth: 56,
+    minWidth: 64,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 2,
