@@ -188,9 +188,12 @@ restart_chrome() {
     log "ERROR: missing ensure script $ENSURE"
     return 1
   fi
-  log "restarting flight Chrome reason=${reason} force=${force}"
+  local was_up=0
+  cdp_http_ok && was_up=1
+  log "restarting flight Chrome reason=${reason} force=${force} was_up=${was_up}"
   if [[ "$force" == "1" ]]; then
     kill_flight_chrome
+    was_up=0
   fi
   if ! run_ensure; then
     log "ERROR: ensure-flight-chrome failed"
@@ -202,8 +205,15 @@ restart_chrome() {
   fi
   consume_heal_request
   if cdp_http_ok; then
-    mark_chrome_restarted
-    log "OK: CDP up after ${reason}"
+    # ensure-flight-chrome stamps chrome-restarted-at when it actually starts Chrome.
+    # Only double-mark here when we force-killed or CDP was down before ensure — never
+    # when ensure only confirmed an already-healthy session (false "down" after settle).
+    if [[ "$force" == "1" || "$was_up" == "0" ]]; then
+      mark_chrome_restarted
+      log "OK: CDP up after ${reason} (session marked cold)"
+    else
+      log "OK: CDP still healthy after ${reason} — keep warm session (no cold mark)"
+    fi
     return 0
   fi
   log "ERROR: CDP still down after ${reason}"
@@ -233,13 +243,16 @@ check_once() {
   if ! (( http_ok )); then
     # Rollout / systemd restart of this daemon can race a healthy Chrome for a few
     # seconds. Settle before declaring down — false "down" heals wipe warm Sky tabs.
+    # Longer settle (up to ~20s) after rollout/systemd bounces that used to kill Chrome every time.
     local settle=0
-    for _ in 1 2 3 4 5; do
+    local settle_rounds="${FLIGHT_CHROME_WATCHDOG_SETTLE_ROUNDS:-10}"
+    local i
+    for ((i = 1; i <= settle_rounds; i++)); do
       sleep 2
       if cdp_http_ok; then
         http_ok=1
         settle=1
-        log "CDP settled after brief miss — keep Chrome session"
+        log "CDP settled after brief miss (round=${i}/${settle_rounds}) — keep Chrome session"
         break
       fi
     done
@@ -272,7 +285,13 @@ if [[ "$MODE" == "once" ]]; then
   exit 0
 fi
 
-log "daemon start interval=${INTERVAL}s port=${PORT} gateway=${GATEWAY_PORT}"
+START_GRACE_S="${FLIGHT_CHROME_WATCHDOG_START_GRACE_S:-20}"
+log "daemon start interval=${INTERVAL}s port=${PORT} gateway=${GATEWAY_PORT} start_grace_s=${START_GRACE_S}"
+# First check_once right after systemd try-restart often races a healthy CDP and used
+# to restart Chrome (wipe warm Sky tabs). Wait before the first probe.
+if [[ "$START_GRACE_S" =~ ^[0-9]+$ ]] && (( START_GRACE_S > 0 )); then
+  sleep "$START_GRACE_S"
+fi
 while true; do
   check_once || true
   sleep "$INTERVAL"

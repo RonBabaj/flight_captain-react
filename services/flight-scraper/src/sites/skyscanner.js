@@ -590,6 +590,24 @@ async function scrapeSkyscanner(req, config) {
             `[flight-scraper] sky reuse listing without goto url=${String(earlyUrl).slice(0, 120)}`,
           );
         } else {
+          // Deep-link from about:blank / bare homepage after a Chrome wipe re-arms PX
+          // even when cold_chrome quiet already expired (restart not stamped). Refuse
+          // that cold start — wait for a warm listing or captcha fail-fast tab.
+          const { skyUrlIsColdDeepLinkSource } = require('../browser/session');
+          const { chromeColdRemainingMs, chromeRecentlyRestarted } = require('../browser/cdpHeal');
+          if (skyUrlIsColdDeepLinkSource(earlyUrl)) {
+            const coldMs = chromeColdRemainingMs();
+            if (coldMs > 0 || chromeRecentlyRestarted()) {
+              console.log(
+                `[flight-scraper] sky refuse cold deep-link from blank/home (coldMs=${coldMs}) url=${String(earlyUrl).slice(0, 80)}`,
+              );
+              endedOnWall = false;
+              return [];
+            }
+            console.log(
+              `[flight-scraper] sky deep-link from blank/home url=${String(earlyUrl).slice(0, 80)} — high PX risk`,
+            );
+          }
           // Governor already decided we may navigate (or governor off). Safety net:
           // acquireSkyNav enforces quiet/budget/pace without long CDP sleeps when gated.
           const nav = await acquireSkyNav('sky');
