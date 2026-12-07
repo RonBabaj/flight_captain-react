@@ -1058,29 +1058,64 @@ def sleep_until(t_start_wall: float, offset_ms: float):
             return
 
 
+def _ollama_llama_pids() -> list[int]:
+    """Host llama-server PIDs (ollama) — 60%+ CPU stretches Hold approach to ~2× gold."""
+    try:
+        out = subprocess.check_output(["pgrep", "-f", "llama-server --model"], text=True)
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return []
+    pids = []
+    for line in out.splitlines():
+        line = line.strip()
+        if line.isdigit():
+            pids.append(int(line))
+    return pids
+
+
+def _signal_pids(pids: list[int], sig: int) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except OSError as exc:
+            log(f"signal {sig} pid={pid} failed: {exc}")
+
+
 def inject(plan, display=DEFAULT_DISPLAY) -> dict:
+    import signal
+
     t0 = plan["steps"][0][1]
+    # Pause ollama during the ~9s inject so Δt stays faithful (load 3+ → approach ~1.9×).
+    paused = _ollama_llama_pids() if env_truthy("SCRAPER_PX_X11_PAUSE_OLLAMA", "1") else []
+    if paused:
+        log(f"pause_ollama pids={paused}")
+        _signal_pids(paused, signal.SIGSTOP)
+        time.sleep(0.15)
     wall0 = time.perf_counter()
     log(
         f"INJECT_START steps={len(plan['steps'])} approach_ms={plan['approach_ms']} hold_ms={plan['hold_ms']}"
     )
     down_wall = up_wall = None
-    for kind, t, x, y in plan["steps"]:
-        offset = t - t0
-        sleep_until(wall0, offset)
-        xi, yi = int(round(x)), int(round(y))
-        if kind == "move":
-            xdotool("mousemove", "--", xi, yi, display=display)
-        elif kind == "down":
-            xdotool("mousemove", "--", xi, yi, display=display)
-            xdotool("mousedown", "1", display=display)
-            down_wall = (time.perf_counter() - wall0) * 1000
-            log(f"DOWN {xi},{yi} at +{offset}ms wall+{down_wall:.1f}ms")
-        elif kind == "up":
-            xdotool("mousemove", "--", xi, yi, display=display)
-            xdotool("mouseup", "1", display=display)
-            up_wall = (time.perf_counter() - wall0) * 1000
-            log(f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms")
+    try:
+        for kind, t, x, y in plan["steps"]:
+            offset = t - t0
+            sleep_until(wall0, offset)
+            xi, yi = int(round(x)), int(round(y))
+            if kind == "move":
+                xdotool("mousemove", "--", xi, yi, display=display)
+            elif kind == "down":
+                xdotool("mousemove", "--", xi, yi, display=display)
+                xdotool("mousedown", "1", display=display)
+                down_wall = (time.perf_counter() - wall0) * 1000
+                log(f"DOWN {xi},{yi} at +{offset}ms wall+{down_wall:.1f}ms")
+            elif kind == "up":
+                xdotool("mousemove", "--", xi, yi, display=display)
+                xdotool("mouseup", "1", display=display)
+                up_wall = (time.perf_counter() - wall0) * 1000
+                log(f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms")
+    finally:
+        if paused:
+            _signal_pids(paused, signal.SIGCONT)
+            log(f"resume_ollama pids={paused}")
     total = (time.perf_counter() - wall0) * 1000
     log(f"INJECT_DONE wall_ms={total:.1f} expected={plan['steps'][-1][1] - t0}")
     return {
