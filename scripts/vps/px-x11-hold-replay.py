@@ -699,54 +699,74 @@ def captcha_document_focus(cdp_base: str) -> dict:
 
     Window focus (xdotool) can be correct while document.hasFocus() is false after a
     cold Chrome restart / CDP geometry peek — PX Hold then times perfectly but never clears.
+
+    Uses a lightweight CDP WebSocket evaluate (Node global WebSocket) — NOT Playwright
+    connectOverCDP, which stole CPU and stretched approach to ~1.9× on wall edc12db0.
     """
+    caps = find_captcha_tabs(cdp_base)
+    if len(caps) != 1:
+        return {"ok": False, "reason": f"captcha_tabs={len(caps)}"}
+    tab = caps[0]
+    ws_url = tab.get("webSocketDebuggerUrl") or ""
+    if not ws_url:
+        return {"ok": False, "reason": "no_ws"}
+    # Prefer host CDP ws; docker may need 172.16.2.1 rewrite when run inside container —
+    # we run node on the host via /usr/bin/node when possible, else docker with rewritten URL.
     script = r"""
-const pw=require("playwright");
-(async()=>{
-  const b=await pw.chromium.connectOverCDP(process.env.CDP_URL);
-  const p=b.contexts().flatMap(c=>c.pages()).find(x=>(x.url()||"").includes("captcha-v2"));
-  if(!p){ console.log(JSON.stringify({ok:false,reason:"no_captcha_page"})); await b.close(); return; }
-  await p.bringToFront().catch(()=>{});
-  const info=await p.evaluate(()=>({
-    hasFocus: document.hasFocus(),
-    visibilityState: document.visibilityState,
-    url: location.href.slice(0,160),
-    readyState: document.readyState,
-    hasPx: !!document.getElementById("px-captcha"),
+const wsUrl = process.env.WS_URL;
+const ws = new WebSocket(wsUrl);
+const timer = setTimeout(() => { console.log(JSON.stringify({ok:false,err:"timeout"})); try{ws.close();}catch{}; process.exit(0); }, 8000);
+ws.onopen = () => {
+  ws.send(JSON.stringify({id:1, method:"Page.bringToFront"}));
+  ws.send(JSON.stringify({
+    id:2,
+    method:"Runtime.evaluate",
+    params:{
+      expression:"JSON.stringify({hasFocus:document.hasFocus(),visibilityState:document.visibilityState,url:location.href.slice(0,160),readyState:document.readyState,hasPx:!!document.getElementById('px-captcha')})",
+      returnByValue:true
+    }
   }));
-  console.log(JSON.stringify({ok:true,...info}));
-  await b.close();
-})().catch(e=>{ console.log(JSON.stringify({ok:false,err:String(e)})); process.exit(0); });
+};
+ws.onmessage = (ev) => {
+  try {
+    const msg = JSON.parse(ev.data);
+    if (msg.id !== 2) return;
+    clearTimeout(timer);
+    const v = msg.result && msg.result.result && msg.result.result.value;
+    const info = typeof v === "string" ? JSON.parse(v) : (v || {});
+    console.log(JSON.stringify({ok:true, ...info}));
+  } catch (e) {
+    console.log(JSON.stringify({ok:false,err:String(e)}));
+  }
+  try { ws.close(); } catch {}
+  process.exit(0);
+};
+ws.onerror = (e) => {
+  clearTimeout(timer);
+  console.log(JSON.stringify({ok:false,err:String(e && e.message || e)}));
+  process.exit(0);
+};
 """
-    cdp = os.environ.get("SCRAPER_PX_X11_REPLAY_CDP_DOCKER", "http://172.16.2.1:9224")
+    env = os.environ.copy()
+    env["WS_URL"] = ws_url
     try:
         proc = subprocess.run(
-            [
-                "docker",
-                "exec",
-                "-e",
-                f"CDP_URL={cdp}",
-                "-w",
-                "/app",
-                "flight-scraper",
-                "node",
-                "-e",
-                script,
-            ],
+            ["node", "-e", script],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=12,
             check=False,
+            env=env,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as err:
         return {"ok": False, "err": str(err)}
     line = (proc.stdout or "").strip().splitlines()
     if not line:
-        return {"ok": False, "err": (proc.stderr or "")[:200]}
+        return {"ok": False, "err": (proc.stderr or "")[:200] or "empty"}
     try:
         return json.loads(line[-1])
     except json.JSONDecodeError:
-        return {"ok": False, "err": "bad_json"}
+        return {"ok": False, "err": "bad_json", "raw": line[-1][:200]}
 
 
 def ensure_captcha_document_focus(
@@ -1233,6 +1253,7 @@ def run_once(args) -> int:
                 time.sleep(settle_s)
 
             # Prove document focus BEFORE burning a wall attempt (xdotool ok is not enough).
+            # Heavy Playwright CDP peek here — then settle so inject Δt stays faithful.
             focus_info = ensure_captcha_document_focus(
                 cdp, caps_now[0]["id"], display, flight_wid, attempts=3
             )
@@ -1254,6 +1275,10 @@ def run_once(args) -> int:
                 time.sleep(choose_same_wall_gap_s())
                 continue
 
+            # Let CDP/Playwright teardown finish — peek right before mousedown stretched
+            # approach to ~1.8× gold on edc12db0 and shortened the hold.
+            time.sleep(0.4)
+
             state = record_wall_attempt(state, wall_uuid)
             save_state(state_path, state)
             entry = normalize_wall_entry((state.get("walls") or {}).get(wall_uuid)) if wall_uuid else {
@@ -1261,10 +1286,13 @@ def run_once(args) -> int:
             }
             log(f"ATTEMPT wall={wall_uuid} n={entry.get('attempts')}/{wall_cap}")
 
-            # Re-assert focus immediately before inject (geometry CDP peek can blur).
-            activate_tab(cdp, caps_now[0]["id"])
+            # Light re-assert only (no Playwright) immediately before inject.
+            try:
+                activate_tab(cdp, caps_now[0]["id"])
+            except Exception as exc:  # noqa: BLE001
+                log(f"pre-inject activate_tab failed: {exc}")
             focus_flight_chrome(display, wid=flight_wid)
-            time.sleep(0.35)
+            time.sleep(0.25)
             timing = inject(plan, display=display)
             clear = poll_cleared(cdp, timeout_s=args.clear_timeout)
             timing.update(clear)
