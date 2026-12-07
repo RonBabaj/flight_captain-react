@@ -189,3 +189,31 @@ test('acquireSkyNav denies during quiet without long sleep', async () => {
   assert.equal(nav.reason, 'quiet');
   assert.ok(elapsed < 2000, `acquire slept too long: ${elapsed}ms`);
 });
+
+test('runGovernedSkyScrape defers live nav while Chrome is cold after restart', async () => {
+  const restartPath = path.join(tmpRoot, 'chrome-restarted-at');
+  fs.writeFileSync(restartPath, new Date().toISOString(), 'utf8');
+  fs.writeFileSync(process.env.SCRAPER_SKY_QUIET_UNTIL, '0\n', 'utf8');
+  fs.writeFileSync(process.env.SCRAPER_SKY_LAST_NAV, '0\n', 'utf8');
+  process.env.SCRAPER_CHROME_RESTARTED_AT = restartPath;
+  process.env.SCRAPER_CHROME_COLD_MS = '600000';
+  process.env.SCRAPER_SKY_GOVERNOR_MAX_WAIT_MS = '0';
+  process.env.SCRAPER_SKY_POST_CLEAR_QUIET_MS = '0';
+  process.env.SCRAPER_SKY_MIN_NAV_INTERVAL_MS = '0';
+  delete require.cache[require.resolve('./cdpHeal')];
+  delete require.cache[require.resolve('./skyPace')];
+  delete require.cache[require.resolve('./skyGovernor')];
+  const g = require('./skyGovernor');
+  g._resetForTests();
+
+  let liveCalls = 0;
+  const scrapeFn = async () => {
+    liveCalls += 1;
+    return { offers: [{ id: 'cold' }], error: undefined };
+  };
+  const out = await g.runGovernedSkyScrape(baseReq({ destination: 'ATH' }), {}, scrapeFn);
+  assert.equal(liveCalls, 0, 'must not goto Sky on cold Chrome');
+  assert.equal(out.status, 'quiet');
+  assert.ok((out.note || '').includes('cold_chrome'), `note=${out.note}`);
+  assert.ok((out.waitMs || 0) > 0);
+});

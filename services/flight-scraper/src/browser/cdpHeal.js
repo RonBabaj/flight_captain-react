@@ -62,16 +62,34 @@ function chromeRestartedAtPath() {
   );
 }
 
-/** True when host watchdog restarted Chrome recently (cold session → PX risk). */
-function chromeRecentlyRestarted(withinMs = 15 * 60 * 1000) {
+/** How long after a Chrome restart we treat the session as PX-cold. Default 15m. */
+function coldChromeWindowMs() {
+  const n = Number(process.env.SCRAPER_CHROME_COLD_MS || process.env.FLIGHT_CHROME_COLD_MS || 15 * 60 * 1000);
+  if (!Number.isFinite(n) || n < 0) return 15 * 60 * 1000;
+  return Math.min(n, 60 * 60 * 1000);
+}
+
+function chromeRestartedAtMs() {
   try {
     const raw = fs.readFileSync(chromeRestartedAtPath(), 'utf8').trim();
-    const ts = Date.parse(raw) || Number(raw) || 0;
-    if (!ts) return false;
-    return Date.now() - ts < withinMs;
+    return Date.parse(raw) || Number(raw) || 0;
   } catch {
-    return false;
+    return 0;
   }
+}
+
+/** True when host watchdog restarted Chrome recently (cold session → PX risk). */
+function chromeRecentlyRestarted(withinMs = coldChromeWindowMs()) {
+  const ts = chromeRestartedAtMs();
+  if (!ts) return false;
+  return Date.now() - ts < withinMs;
+}
+
+/** Ms until cold window ends (0 when warm). */
+function chromeColdRemainingMs(now = Date.now(), withinMs = coldChromeWindowMs()) {
+  const ts = chromeRestartedAtMs();
+  if (!ts) return 0;
+  return Math.max(0, ts + withinMs - now);
 }
 
 module.exports = {
@@ -81,4 +99,7 @@ module.exports = {
   busyFlagPath,
   chromeRecentlyRestarted,
   chromeRestartedAtPath,
+  coldChromeWindowMs,
+  chromeRestartedAtMs,
+  chromeColdRemainingMs,
 };
