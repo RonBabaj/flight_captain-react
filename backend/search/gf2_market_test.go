@@ -41,6 +41,13 @@ func TestGf2CountryCodeFallbacks(t *testing.T) {
 			t.Fatal("fallback list must not include primary")
 		}
 	}
+	got = gf2CountryCodeFallbacks("US", "ATH", "TLV")
+	if len(got) < 1 || got[0] != "GR" {
+		t.Fatalf("ATH→TLV US fallbacks=%v want GR first (origin market)", got)
+	}
+	if got[1] != "IL" {
+		t.Fatalf("ATH→TLV US fallbacks=%v want IL second (dest market)", got)
+	}
 }
 
 func TestDoSearchOne_marketFallbackOnEmptyIL(t *testing.T) {

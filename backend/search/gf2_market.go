@@ -35,6 +35,9 @@ func gf2CountryHintsForAirport(code string) []string {
 	switch strings.ToUpper(strings.TrimSpace(code)) {
 	case "TLV", "ETH", "HFA", "VDA", "RPN":
 		return []string{"IL"}
+	case "ATH", "SKG", "CHQ", "HER", "RHO", "CFU", "ZTH", "JMK", "JTR":
+		// ATH→TLV often empty under US/DE/FR while IL (and sometimes GR) has inventory.
+		return []string{"GR", "IL"}
 	case "VIE", "SZG", "INN", "GRZ", "LNZ":
 		return []string{"AT"}
 	case "FRA", "MUC", "BER", "DUS", "HAM", "CGN", "STR":

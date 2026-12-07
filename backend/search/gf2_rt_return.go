@@ -32,6 +32,21 @@ func filterCompleteClassicRoundTrip(results []ProviderResult) []ProviderResult {
 	return out
 }
 
+// gf2OutboundOnlyResults keeps itineraries that have at least one outbound leg so they can
+// be combined with a separate return one-way. Full RT rows are reduced to their first leg.
+func gf2OutboundOnlyResults(results []ProviderResult) []ProviderResult {
+	out := make([]ProviderResult, 0, len(results))
+	for i := range results {
+		if len(results[i].Legs) == 0 || len(results[i].Legs[0].Segments) == 0 {
+			continue
+		}
+		r := results[i]
+		r.Legs = []Leg{results[i].Legs[0]}
+		out = append(out, r)
+	}
+	return out
+}
+
 // enrichNativeRoundTripReturnLegs attaches return-leg schedules to native round-trip
 // search hits that only contain outbound data. RapidAPI GF2 (like SerpAPI) often returns
 // outbound options in topFlights even when return_date is set; return legs are not included

@@ -305,6 +305,16 @@ func (p *GoogleFlights2Provider) Search(ctx context.Context, req SearchRequest) 
 				log.Printf("[GF2_RT] native RT empty; falling back to decomposed RT route=%s→%s", req.Origin, req.Destination)
 				if alt, altErr := p.searchRoundTrip(ctx, req); altErr == nil && len(alt) > 0 {
 					results = filterCompleteClassicRoundTrip(alt)
+					if len(results) == 0 {
+						// searchRoundTrip used to return native outbound-only shells; enrich
+						// them rather than silently ending at gf2_empty_upstream.
+						log.Printf("[GF2_RT] decomposed returned %d incomplete; enriching return legs", len(alt))
+						p.enrichNativeRoundTripReturnLegs(ctx, req, alt)
+						results = filterCompleteClassicRoundTrip(alt)
+						if len(results) == 0 {
+							log.Printf("[GF2_RT] still incomplete after enrich (kept 0 of %d)", len(alt))
+						}
+					}
 				} else if altErr != nil {
 					log.Printf("[GF2_RT] decomposed RT fallback failed: %v", altErr)
 				}
@@ -412,7 +422,22 @@ func (p *GoogleFlights2Provider) searchRoundTrip(ctx context.Context, req Search
 					}
 					return nil, fmt.Errorf("no flights found for outbound %s→%s", req.Origin, req.Destination)
 				}
-				return p.doSearchWithRetry(ctx, req)
+				// Classic RT: RapidAPI often returns outbound-only shells when return_date is
+				// set. Re-query native RT and, if we get outbound legs, keep them as the
+				// outbound batch and continue to the return one-way — do NOT return those
+				// shells directly (Search would filterComplete them to empty).
+				native, nerr := p.doSearchWithRetry(ctx, req)
+				if nerr == nil {
+					if ow := gf2OutboundOnlyResults(native); len(ow) > 0 {
+						log.Printf("[GF2_RT] outbound one-way empty; using %d native outbound shells then searching return", len(ow))
+						batches = append(batches, ow)
+						continue
+					}
+				}
+				if err != nil {
+					return nil, fmt.Errorf("outbound search failed: %w", err)
+				}
+				return nil, fmt.Errorf("no flights found for outbound %s→%s", req.Origin, req.Destination)
 			}
 			if i == len(steps)-1 && len(extras) == 0 {
 				if IsOpenJaw(req) {
