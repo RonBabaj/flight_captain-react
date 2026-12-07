@@ -28,8 +28,6 @@ import {
 } from '../../../utils/displayAirlines';
 import {
   buildLegPreviewSummary,
-  formatDuration,
-  formatLegStopsLabel,
   type LegPreviewSummary,
 } from '../../../utils/legSummary';
 import { formatFlightShortDate, type FlightTimeDisplayMode } from '../../../utils/flightTimeDisplay';
@@ -82,11 +80,6 @@ function LegScheduleBlock({
 }) {
   if (!summary) return null;
 
-  const dur = formatDuration(summary.durationMinutes ?? 0);
-  const stopsCount = summary.stopsCount ?? 0;
-  const stopsText = formatLegStopsLabel(stopsCount, t, { selfTransfer });
-  const row = (rtlStyle?: object) => (isRTL ? [{ justifyContent: 'flex-end' as const, alignSelf: 'stretch' as const }, rtlStyle] : []);
-
   return (
     <View style={c.legBlock}>
       {legLabel ? (
@@ -107,33 +100,7 @@ function LegScheduleBlock({
           />
         </View>
       ) : null}
-      {showTimes ? (
-        <View style={[c.metaRow, ...row({ flexWrap: 'wrap' as const })]}>
-          <Text style={[c.metaText, { color: theme.textMuted, fontFamily: theme.fontBody }, isRTL && { textAlign: 'right' }]}>{dur}</Text>
-          <View
-            style={[
-              c.stopsChip,
-              stopsCount === 0 && !selfTransfer
-                ? { backgroundColor: theme.successBg }
-                : { backgroundColor: theme.controlBg },
-            ]}
-          >
-            <Text
-              style={[
-                c.stopsChipText,
-                stopsCount === 0 && !selfTransfer
-                  ? { color: theme.success }
-                  : selfTransfer
-                    ? { color: theme.warning }
-                    : { color: theme.text },
-                isRTL && { textAlign: 'center' },
-              ]}
-            >
-              {stopsText}
-            </Text>
-          </View>
-        </View>
-      ) : null}
+      {/* Stops + total leg duration live on JourneyRouteBar; layover waits are chips below. */}
       <SegmentCarrierStrip segments={segments} option={option} theme={theme} isRTL={isRTL} t={t} />
       {summary.layovers.length > 0 ? (
         <LayoverChips layovers={summary.layovers} theme={theme} isRTL={isRTL} t={t} />
@@ -466,10 +433,6 @@ const c = StyleSheet.create({
   timeSep: { fontSize: 12 },
   route: { fontSize: 12, marginTop: 2, letterSpacing: 0.35 },
   dateStr: { fontSize: 12, marginTop: 4 },
-  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
-  metaText: { fontSize: 12, fontWeight: '500' },
-  stopsChip: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
-  stopsChipText: { fontSize: 12, fontWeight: '600' },
   priceCol: { alignItems: 'flex-end', justifyContent: 'flex-start', minWidth: 96 },
   priceColStacked: { alignItems: 'stretch', width: '100%', minWidth: 0, marginTop: 4 },
   price: { fontSize: 22, fontWeight: '700', letterSpacing: -0.1, fontVariant: ['tabular-nums'] as any },

@@ -16,35 +16,32 @@ function assert(cond: unknown, msg: string): void {
 }
 
 assert(formatDuration(18 * 60 + 20) === '18h 20m', 'formatDuration');
-assert(railConnectionLabel({ stopsCount: 0, layovers: [] }, t) === 'Direct', 'direct');
+assert(railConnectionLabel({ stopsCount: 0, durationMinutes: 0 }, t) === 'Direct', 'direct');
 assert(
-  railConnectionLabel({ stopsCount: 0, layovers: [] }, t, { selfTransfer: true }) === 'Connection',
+  railConnectionLabel({ stopsCount: 0, durationMinutes: 200 }, t, { selfTransfer: true }) === 'Connection',
   'self-transfer zero-stop is not Direct',
 );
 
 assert(
-  railConnectionLabel({ stopsCount: 1, layovers: [{ airportCode: 'WAW', minutes: 18 * 60 + 20 }] }, t) ===
-    '1 stop · 18h 20m',
-  'single layover duration',
+  railConnectionLabel({ stopsCount: 1, durationMinutes: 18 * 60 + 20 }, t) === '1 stop · 18h 20m',
+  'single-stop rail shows total leg duration',
 );
 
 assert(
   railConnectionLabel(
     {
       stopsCount: 2,
-      layovers: [
-        { airportCode: 'LCA', minutes: 45 },
-        { airportCode: 'ZRH', minutes: 10 * 60 + 45 },
-      ],
+      // Total door-to-door time — not the sum of MAD+ATH waits.
+      durationMinutes: 11 * 60 + 30,
     },
     t,
   ) === '2 stops · 11h 30m',
-  'sum of multi layover minutes',
+  'multi-stop rail shows total leg duration',
 );
 
 assert(
-  railConnectionLabel({ stopsCount: 1, layovers: [{ airportCode: 'FRA', minutes: 0 }] }, t) === '1 stop',
-  'stops only when minutes missing',
+  railConnectionLabel({ stopsCount: 1, durationMinutes: 0 }, t) === '1 stop',
+  'stops only when duration missing',
 );
 
 console.log('legSummary.test.ts: OK');

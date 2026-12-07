@@ -1,5 +1,14 @@
-import React from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import React, { useCallback, useState } from 'react';
+import {
+  View,
+  Text,
+  ScrollView,
+  StyleSheet,
+  Platform,
+  type NativeSyntheticEvent,
+  type NativeScrollEvent,
+  type LayoutChangeEvent,
+} from 'react-native';
 import type { Theme } from '../theme/ThemeContext';
 import type { FlightOption, FlightSegment } from '../types';
 import { AirlineLogo } from './AirlineLogo';
@@ -29,45 +38,194 @@ export function SegmentCarrierStrip({
     );
   if (!needsStrip) return null;
 
+  // Few chips: wrap so TicketStub overflow:hidden cannot clip a third designator.
+  // Longer itineraries: horizontal scroll with scrollbar + edge fade affordance.
+  // Chip order always follows the itinerary (first hop first) — do not reverse for RTL.
+  if (segments.length <= 2) {
+    return (
+      <View
+        style={[s.wrapRow, isRTL && s.rowAlignEnd]}
+        accessibilityRole="summary"
+      >
+        {segments.map((seg, index) => (
+          <CarrierChip
+            key={`${seg.marketingCarrier?.code || ''}-${seg.flightNumber}-${index}`}
+            seg={seg}
+            option={option}
+            theme={theme}
+            t={t}
+          />
+        ))}
+      </View>
+    );
+  }
+
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      style={s.scroll}
-      contentContainerStyle={[s.row, isRTL && { flexDirection: 'row-reverse' }]}
+    <ScrollableCarrierStrip segments={segments} option={option} theme={theme} isRTL={isRTL} t={t} />
+  );
+}
+
+function CarrierChip({
+  seg,
+  option,
+  theme,
+  t,
+}: {
+  seg: FlightSegment;
+  option: FlightOption;
+  theme: Theme;
+  t: (key: string) => string;
+}) {
+  const mkt = (seg.marketingCarrier?.code || '').toUpperCase();
+  const op = (seg.operatingCarrier?.code || '').toUpperCase();
+  const showOp = !!(op && op !== mkt);
+  const designator = formatFlightDesignator(mkt, seg.flightNumber);
+  const mktName = labelForCarrierCode(option, mkt) || seg.marketingCarrier?.name;
+  return (
+    <View style={[s.chip, { backgroundColor: theme.screenBg, borderColor: theme.cardBorder }]}>
+      <AirlineLogo code={mkt} name={mktName} size={26} />
+      <View style={s.chipText}>
+        <Text style={[s.flight, { color: theme.text, fontFamily: theme.fontBody }]} numberOfLines={1}>
+          {designator || mkt}
+        </Text>
+        {showOp ? (
+          <Text style={[s.operated, { color: theme.textMuted, fontFamily: theme.fontBody }]} numberOfLines={1}>
+            {t('operated_by')} {labelForCarrierCode(option, op) || op}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function ScrollableCarrierStrip({
+  segments,
+  option,
+  theme,
+  isRTL,
+  t,
+}: {
+  segments: FlightSegment[];
+  option: FlightOption;
+  theme: Theme;
+  isRTL?: boolean;
+  t: (key: string) => string;
+}) {
+  const [viewportW, setViewportW] = useState(0);
+  const [contentW, setContentW] = useState(0);
+  const [offsetX, setOffsetX] = useState(0);
+  const canScroll = contentW > viewportW + 2;
+  const atStart = offsetX <= 2;
+  const atEnd = offsetX + viewportW >= contentW - 2;
+  const showStartFade = canScroll && !atStart;
+  const showEndFade = canScroll && !atEnd;
+  const fadeColor = theme.cardBg;
+
+  const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    setOffsetX(e.nativeEvent.contentOffset.x);
+  }, []);
+
+  const onLayout = useCallback((e: LayoutChangeEvent) => {
+    setViewportW(e.nativeEvent.layout.width);
+  }, []);
+
+  return (
+    <View
+      style={[s.scrollWrap, isRTL && s.rowAlignEnd]}
+      onLayout={onLayout}
+      // Keep hop order LTR even inside Hebrew pages (same rule as JourneyRouteBar).
+      {...(Platform.OS === 'web' ? ({ dir: 'ltr' } as object) : null)}
     >
-      {segments.map((seg, index) => {
-        const mkt = (seg.marketingCarrier?.code || '').toUpperCase();
-        const op = (seg.operatingCarrier?.code || '').toUpperCase();
-        const showOp = op && op !== mkt;
-        const designator = formatFlightDesignator(mkt, seg.flightNumber);
-        const mktName = labelForCarrierCode(option, mkt) || seg.marketingCarrier?.name;
-        return (
-          <View
-            key={`${mkt}-${seg.flightNumber}-${index}`}
-            style={[s.chip, { backgroundColor: theme.screenBg, borderColor: theme.cardBorder }]}
-          >
-            <AirlineLogo code={mkt} name={mktName} size={26} />
-            <View style={s.chipText}>
-              <Text style={[s.flight, { color: theme.text, fontFamily: theme.fontBody }]} numberOfLines={1}>
-                {designator || mkt}
-              </Text>
-              {showOp ? (
-                <Text style={[s.operated, { color: theme.textMuted, fontFamily: theme.fontBody }]} numberOfLines={1}>
-                  {t('operated_by')} {labelForCarrierCode(option, op) || op}
-                </Text>
-              ) : null}
-            </View>
-          </View>
-        );
-      })}
-    </ScrollView>
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        showsHorizontalScrollIndicator
+        style={s.scroll}
+        contentContainerStyle={s.scrollRow}
+        onScroll={onScroll}
+        scrollEventThrottle={16}
+        onContentSizeChange={(w) => setContentW(w)}
+      >
+        {segments.map((seg, index) => (
+          <CarrierChip
+            key={`${seg.marketingCarrier?.code || ''}-${seg.flightNumber}-${index}`}
+            seg={seg}
+            option={option}
+            theme={theme}
+            t={t}
+          />
+        ))}
+      </ScrollView>
+      {showStartFade ? (
+        <View
+          pointerEvents="none"
+          style={[
+            s.fade,
+            s.fadeLeft,
+            Platform.OS === 'web'
+              ? ({
+                  backgroundImage: `linear-gradient(to right, ${fadeColor}, transparent)`,
+                } as object)
+              : { backgroundColor: fadeColor, opacity: 0.9 },
+          ]}
+        />
+      ) : null}
+      {showEndFade ? (
+        <View
+          pointerEvents="none"
+          style={[
+            s.fade,
+            s.fadeRight,
+            Platform.OS === 'web'
+              ? ({
+                  backgroundImage: `linear-gradient(to left, ${fadeColor}, transparent)`,
+                } as object)
+              : { backgroundColor: fadeColor, opacity: 0.9 },
+          ]}
+        />
+      ) : null}
+    </View>
   );
 }
 
 const s = StyleSheet.create({
-  scroll: { marginTop: 6, alignSelf: 'stretch' },
-  row: { gap: 8, paddingRight: 4 },
+  wrapRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 6,
+    alignSelf: 'stretch',
+    maxWidth: '100%',
+  },
+  rowAlignEnd: {
+    justifyContent: 'flex-end',
+    alignSelf: 'stretch',
+  },
+  scrollWrap: {
+    marginTop: 6,
+    alignSelf: 'stretch',
+    maxWidth: '100%',
+    position: 'relative',
+  },
+  scroll: {
+    alignSelf: 'stretch',
+    maxWidth: '100%',
+  },
+  scrollRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingRight: 12,
+    alignItems: 'center',
+  },
+  fade: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: 28,
+    zIndex: 1,
+  },
+  fadeLeft: { left: 0 },
+  fadeRight: { right: 0 },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -77,6 +235,7 @@ const s = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     maxWidth: 220,
+    flexShrink: 0,
   },
   chipText: { flexShrink: 1, minWidth: 0 },
   flight: { fontSize: 12, fontWeight: '600' },
