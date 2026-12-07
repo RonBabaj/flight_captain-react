@@ -2,6 +2,10 @@ package search
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -66,6 +70,29 @@ func TestFilterCompleteClassicRoundTrip(t *testing.T) {
 	out := filterCompleteClassicRoundTrip(in)
 	if len(out) != 2 || out[0].ID != "ok" || out[1].ID != "ok2" {
 		t.Fatalf("expected only complete rows, got %+v", out)
+	}
+}
+
+func TestGf2OutboundOnlyResults(t *testing.T) {
+	in := []ProviderResult{
+		{
+			ID: "two-leg",
+			Legs: []Leg{
+				{Segments: []Segment{{From: "TLV", To: "ATH"}}},
+				{Segments: []Segment{{From: "ATH", To: "TLV"}}},
+			},
+		},
+		{ID: "empty", Legs: nil},
+		{ID: "one-leg", Legs: []Leg{{Segments: []Segment{{From: "TLV", To: "ATH"}}}}},
+	}
+	got := gf2OutboundOnlyResults(in)
+	if len(got) != 2 {
+		t.Fatalf("want 2 outbound shells, got %d", len(got))
+	}
+	for _, r := range got {
+		if len(r.Legs) != 1 || r.Legs[0].Segments[0].From != "TLV" {
+			t.Fatalf("expected single outbound leg, got %+v", r)
+		}
 	}
 }
 
@@ -188,5 +215,127 @@ func TestDoSearchWithRetry_doesNotCacheRoundTrip(t *testing.T) {
 	outboundOnly := []ProviderResult{{Legs: []Leg{{}}}}
 	if !classicRoundTripMissingReturn(outboundOnly) {
 		t.Fatal("outbound-only must be treated as uncacheable incomplete RT")
+	}
+}
+
+func TestSearchRoundTrip_usesNativeOutboundShellsThenReturn(t *testing.T) {
+	emptyBody := []byte(`{"status":true,"message":"Success","data":{"itineraries":{"topFlights":[],"otherFlights":[]}}}`)
+	outboundBody := []byte(`{
+		"status": true,
+		"message": "Success",
+		"data": {
+			"itineraries": {
+				"topFlights": [{
+					"departure_time": "21-12-2026 12:50 PM",
+					"arrival_time": "21-12-2026 03:10 PM",
+					"duration": {"raw": 140},
+					"price": 66,
+					"stops": 0,
+					"flights": [{
+						"departure_airport": {"airport_code": "TLV", "time": "2026-12-21 12:50"},
+						"arrival_airport": {"airport_code": "ATH", "time": "2026-12-21 15:10"},
+						"airline": "Wizz Air",
+						"flight_number": "W4 8401",
+						"duration": {"raw": 140}
+					}]
+				}]
+			},
+			"priceHistory": {"summary": {"current": 66}}
+		}
+	}`)
+	returnBody := []byte(`{
+		"status": true,
+		"message": "Success",
+		"data": {
+			"itineraries": {
+				"topFlights": [{
+					"departure_time": "28-12-2026 10:00 AM",
+					"arrival_time": "28-12-2026 12:20 PM",
+					"duration": {"raw": 140},
+					"price": 70,
+					"stops": 0,
+					"flights": [{
+						"departure_airport": {"airport_code": "ATH", "time": "2026-12-28 10:00"},
+						"arrival_airport": {"airport_code": "TLV", "time": "2026-12-28 12:20"},
+						"airline": "Wizz Air",
+						"flight_number": "W4 8402",
+						"duration": {"raw": 140}
+					}]
+				}]
+			},
+			"priceHistory": {"summary": {"current": 70}}
+		}
+	}`)
+
+	var calls []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		dep, arr := q.Get("departure_id"), q.Get("arrival_id")
+		ret := q.Get("return_date")
+		cc := q.Get("country_code")
+		key := dep + "→" + arr
+		if ret != "" {
+			key += "+RT"
+		}
+		key += "@" + cc
+		calls = append(calls, key)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case dep == "TLV" && arr == "ATH" && ret != "":
+			// Native RT: outbound-only shells (no return_flights)
+			_, _ = w.Write(outboundBody)
+		case dep == "TLV" && arr == "ATH":
+			// One-way outbound miss (repro sess_dndmyvkoqq5l flaky empty)
+			_, _ = w.Write(emptyBody)
+		case dep == "ATH" && arr == "TLV":
+			_, _ = w.Write(returnBody)
+		default:
+			_, _ = w.Write(emptyBody)
+		}
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &GoogleFlights2Provider{
+		apiKey: "test",
+		host:   u.Host,
+		path:   "/",
+		client: srv.Client(),
+		cache:  newGF2Cache(gf2CacheTTL),
+	}
+
+	got, err := p.searchRoundTrip(context.Background(), SearchRequest{
+		Origin: "TLV", Destination: "ATH",
+		DepartureDate: "2026-12-21", ReturnDate: "2026-12-28",
+		Adults: 1, Currency: "USD",
+	})
+	if err != nil {
+		t.Fatalf("searchRoundTrip err=%v calls=%v", err, calls)
+	}
+	if len(got) == 0 {
+		t.Fatalf("expected combined RT results, got 0; calls=%v", calls)
+	}
+	complete := filterCompleteClassicRoundTrip(got)
+	if len(complete) == 0 {
+		t.Fatalf("expected complete 2-leg RT, got incomplete %+v calls=%v", got, calls)
+	}
+	if len(complete[0].Legs) != 2 {
+		t.Fatalf("legs=%d want 2", len(complete[0].Legs))
+	}
+	sawNative := false
+	sawReturn := false
+	for _, c := range calls {
+		if strings.Contains(c, "+RT") {
+			sawNative = true
+		}
+		if strings.HasPrefix(c, "ATH→TLV") {
+			sawReturn = true
+		}
+	}
+	if !sawNative || !sawReturn {
+		t.Fatalf("expected native RT shells + return one-way; calls=%v", calls)
 	}
 }
