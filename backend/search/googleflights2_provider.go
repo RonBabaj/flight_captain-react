@@ -345,6 +345,12 @@ func (p *GoogleFlights2Provider) Search(ctx context.Context, req SearchRequest) 
 			errLog = err.Error()
 			return nil, err
 		}
+		// RapidAPI Success+empty (or filtered incomplete RT) → SerpAPI google_flights page data.
+		if len(results) == 0 {
+			if fb, fbErr := p.trySerpAPIFallback(ctx, req); fbErr == nil && len(fb) > 0 {
+				results = fb
+			}
+		}
 		resultCount = len(results)
 		if len(results) > 0 {
 			cheapest = results[0].Price.Amount
@@ -363,6 +369,11 @@ func (p *GoogleFlights2Provider) Search(ctx context.Context, req SearchRequest) 
 	if err != nil {
 		errLog = err.Error()
 		return nil, err
+	}
+	if len(results) == 0 {
+		if fb, fbErr := p.trySerpAPIFallback(ctx, req); fbErr == nil && len(fb) > 0 {
+			results = fb
+		}
 	}
 	resultCount = len(results)
 	if len(results) > 0 {
@@ -491,8 +502,10 @@ func legSearchRetryable(err error, res []ProviderResult, attempt, maxAttempts in
 	if err != nil {
 		return isTransientGF2SearchErr(err)
 	}
-	// Empty after market fallback is usually a real inventory gap. Allow one empty retry only.
-	return attempt == 0 && len(res) == 0
+	// RapidAPI google-flights2 often returns Success with empty itineraries under load /
+	// flaky upstream. Retry empty responses through the remaining attempts before giving up
+	// (SerpAPI google_flights fallback runs after retries if still empty).
+	return len(res) == 0
 }
 
 func (p *GoogleFlights2Provider) searchLegCachedWithRetry(ctx context.Context, req SearchRequest) ([]ProviderResult, error) {
@@ -561,6 +574,11 @@ func (p *GoogleFlights2Provider) searchLegCached(ctx context.Context, req Search
 	res, err := p.doSearch(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if len(res) == 0 {
+		if fb, fbErr := p.trySerpAPIFallback(ctx, req); fbErr == nil && len(fb) > 0 {
+			res = fb
+		}
 	}
 	if len(res) > 0 {
 		p.enrichResultsPartnerLinks(ctx, res, req.Currency)
