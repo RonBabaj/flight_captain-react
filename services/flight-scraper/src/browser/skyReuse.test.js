@@ -189,6 +189,45 @@ test('prefer captcha over bare Sky homepage (homepage deep-link re-arms PX)', ()
 });
 
 
+test('mismatched Sky listing is skipped when targetUrl set — prefer home', () => {
+  const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
+  const isHealthySkyResultsUrl = (url) =>
+    /skyscanner\./i.test(url) && /\/transport\/(vols|flights)\//i.test(url) && !isCaptchaHardUrl(url);
+  const isSkyBareHomeUrl = (url) => {
+    const u = String(url || '');
+    if (!u || /^about:blank$/i.test(u) || isCaptchaHardUrl(u) || isHealthySkyResultsUrl(u)) return false;
+    if (!/skyscanner\./i.test(u)) return false;
+    try {
+      return (new URL(u).pathname || '/') === '/';
+    } catch {
+      return true;
+    }
+  };
+  const skyResultsPathKey = (href) => {
+    try {
+      const u = new URL(String(href || ''));
+      let p = u.pathname.replace(/\/+$/, '') || '/';
+      return `${u.hostname.toLowerCase()}${p.toLowerCase()}`;
+    } catch {
+      return String(href || '')
+        .split('?')[0]
+        .replace(/\/+$/, '')
+        .toLowerCase();
+    }
+  };
+  const skyTabMatchesSearch = (pageUrl, targetUrl) => skyResultsPathKey(pageUrl) === skyResultsPathKey(targetUrl);
+  const pages = [
+    'https://www.skyscanner.fr/transport/vols/tlv/vie/261221/261228/?adultsv2=1',
+    'https://www.skyscanner.fr/',
+    'about:blank',
+  ];
+  const target = 'https://www.skyscanner.fr/transport/vols/tlv/vie/261218/261225/?adultsv2=1';
+  const matched = pages.find((u) => isHealthySkyResultsUrl(u) && skyTabMatchesSearch(u, target));
+  const home = pages.find((u) => isSkyBareHomeUrl(u));
+  assert.equal(matched, undefined);
+  assert.equal(home, 'https://www.skyscanner.fr/');
+});
+
 test('bare Sky home is last-resort reuse before newPage blank', () => {
   const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
   const isHealthySkyResultsUrl = (url) =>

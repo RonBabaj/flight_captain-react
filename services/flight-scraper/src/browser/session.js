@@ -160,7 +160,12 @@ async function pickReusablePage(context, site, opts = {}) {
   if (!pat || !context) return null;
 
   // 1) Prefer a real dated/listing results tab (warm scrape / resolve).
+  // When targetUrl is set (live search), ONLY reuse a listing that matches that
+  // dated path. Mismatched stale listings + goto re-armed PX on Ron's
+  // sess_dnekmvsiz7op (GF33/Kiwi10/Sky blocked) ~3h after a healthy e2e.
   if (site === 'skyscanner') {
+    const { skyTabMatchesSearch } = require('./skyPace');
+    const targetUrl = String(opts.targetUrl || '');
     for (const p of context.pages()) {
       let url = '';
       try {
@@ -169,6 +174,9 @@ async function pickReusablePage(context, site, opts = {}) {
         continue;
       }
       if (!isHealthySkyResultsUrl(url)) continue;
+      if (targetUrl && !skyTabMatchesSearch(url, targetUrl)) {
+        continue;
+      }
       if (await pageLooksBlocked(p)) continue;
       return p;
     }
@@ -290,7 +298,10 @@ async function withPageViaCdp(cdpUrl, config, fn, _proxyUrl, options = {}) {
       await closePoisonedTabs(context, site);
     }
     let page = site
-      ? await pickReusablePage(context, site, { preferReuse: !!options.preferReuse })
+      ? await pickReusablePage(context, site, {
+          preferReuse: !!options.preferReuse,
+          targetUrl: options.targetUrl,
+        })
       : null;
     const reuse = !!page;
     if (!page) {
@@ -378,7 +389,10 @@ async function withCdpBrowser(config, fn) {
         await closePoisonedTabs(context, site);
       }
       let page = site
-        ? await pickReusablePage(context, site, { preferReuse: !!opts.preferReuse })
+        ? await pickReusablePage(context, site, {
+            preferReuse: !!opts.preferReuse,
+            targetUrl: opts.targetUrl,
+          })
         : null;
       let reuse = !!page;
       if (!page) {

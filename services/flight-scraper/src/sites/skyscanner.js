@@ -552,6 +552,9 @@ async function scrapeSkyscanner(req, config) {
         } catch {
           earlyUrl = '';
         }
+        console.log(
+          `[flight-scraper] sky tab start url=${String(earlyUrl).slice(0, 140)} target=${String(url).slice(0, 100)}`,
+        );
         if (!autoHoldEarly && urlIsCaptchaHardWall(earlyUrl)) {
           console.log(
             '[flight-scraper] sky already on captcha-v2 — fail fast, no new navigation (anti-rearm)',
@@ -955,7 +958,13 @@ async function scrapeSkyscanner(req, config) {
         );
         return [];
       },
-      { proxyUrl: config.proxyUrl, engines: ['chromium'], site: 'skyscanner' },
+      {
+        proxyUrl: config.proxyUrl,
+        engines: ['chromium'],
+        site: 'skyscanner',
+        // Prefer matching listing or home — never a stale mismatched results tab.
+        targetUrl: url,
+      },
     );
 
     if (offers.length) return { offers, error: undefined };
