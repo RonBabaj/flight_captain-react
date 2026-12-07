@@ -127,6 +127,13 @@ try:
     assert spec.loader is not None
     spec.loader.exec_module(mod)
     st = mod.load_state(state_path)
+    # Self-heal: after exhaust quiet, requeue a failed wall for another Hold round.
+    st2, requeued = mod.maybe_requeue_exhausted_wall(st, uuid or None)
+    if requeued:
+        mod.save_state(state_path, st2)
+        st = st2
+        print("")
+        raise SystemExit(0)
     ok, reason = mod.gate_cooldown_and_caps(st, uuid or None)
 except Exception:
     print("")

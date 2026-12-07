@@ -600,6 +600,49 @@ def last_relevant_attempt_at(state: dict, wall_uuid: str | None) -> float | None
     return last_attempt_at(state)
 
 
+def exhaust_requeue_s() -> float:
+    """After a failed 3/3, wait this long then allow another round (self-heal without Ron)."""
+    return float(env_int("SCRAPER_PX_X11_EXHAUST_REQUEUE_S", 900))
+
+
+def max_wall_requeues() -> int:
+    return max(0, env_int("SCRAPER_PX_X11_MAX_WALL_REQUEUES", 2))
+
+
+def maybe_requeue_exhausted_wall(
+    state: dict, wall_uuid: str | None, now: float | None = None
+) -> tuple[dict, bool]:
+    """Reset a failed exhausted wall after quiet so Hold can self-recover.
+
+    Ron's e5200a60 stayed up after 3/3 with broken ollama pause; watcher then skipped
+    forever on attempts_exhausted. Requeue a limited number of times after EXHAUST_REQUEUE_S.
+    """
+    now = time.time() if now is None else float(now)
+    if not wall_uuid:
+        return state, False
+    state = migrate_state(state, now=now)
+    walls = state.setdefault("walls", {})
+    entry = normalize_wall_entry(walls.get(wall_uuid))
+    wall_cap = wall_attempts_cap()
+    if entry["status"] == "cleared":
+        return state, False
+    if entry["attempts"] < wall_cap:
+        return state, False
+    requeues = int(entry.get("requeues") or 0)
+    if requeues >= max_wall_requeues():
+        return state, False
+    last = float(entry.get("last_at") or state.get("last_fail_at") or 0)
+    if last <= 0 or (now - last) < exhaust_requeue_s():
+        return state, False
+    entry["attempts"] = 0
+    entry["status"] = "pending"
+    entry["requeues"] = requeues + 1
+    entry["last_requeue_at"] = now
+    walls[wall_uuid] = entry
+    state["walls"] = walls
+    return state, True
+
+
 def gate_cooldown_and_caps(
     state: dict, wall_uuid: str | None, now: float | None = None
 ) -> tuple[bool, str]:
@@ -1072,12 +1115,54 @@ def _ollama_llama_pids() -> list[int]:
     return pids
 
 
-def _signal_pids(pids: list[int], sig: int) -> None:
+def _signal_pids(pids: list[int], sig: int) -> list[int]:
+    """Signal PIDs; fall back to sudo -n kill when os.kill hits EPERM (root llama-server).
+
+    Without a real pause, Hold approach stretches to ~1.3–2.4× gold and walls stay up
+    (e5200a60 2026-12-07 — Ron's sess_dnekmvsiz7op never self-cleared).
+    Returns PIDs that were successfully signaled.
+    """
+    import signal as signal_mod
+
+    ok: list[int] = []
     for pid in pids:
         try:
             os.kill(pid, sig)
+            ok.append(pid)
+            continue
         except OSError as exc:
             log(f"signal {sig} pid={pid} failed: {exc}")
+# Root-owned llama-server: replay host user needs NOPASSWD sudo for kill.
+        try:
+            name = "STOP" if sig == signal_mod.SIGSTOP else "CONT" if sig == signal_mod.SIGCONT else str(sig)
+            subprocess.check_call(
+                ["sudo", "-n", "kill", f"-{name}", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            ok.append(pid)
+            log(f"signal {sig} pid={pid} via sudo -n kill -{name}")
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            log(f"sudo signal {sig} pid={pid} failed: {exc}")
+    return ok
+
+
+def ollama_pause_preflight() -> tuple[bool, list[int]]:
+    """True when we can pause llama-server (or none running). Used before burning a wall try."""
+    import signal as signal_mod
+
+    if not env_truthy("SCRAPER_PX_X11_PAUSE_OLLAMA", "1"):
+        return True, []
+    pids = _ollama_llama_pids()
+    if not pids:
+        return True, []
+    # Probe STOP then CONT — must not leave models stuck stopped on failure.
+    stopped = _signal_pids(pids, signal_mod.SIGSTOP)
+    time.sleep(0.05)
+    _signal_pids(pids, signal_mod.SIGCONT)
+    if len(stopped) < len(pids):
+        return False, pids
+    return True, pids
 
 
 def inject(plan, display=DEFAULT_DISPLAY) -> dict:
@@ -1088,7 +1173,11 @@ def inject(plan, display=DEFAULT_DISPLAY) -> dict:
     paused = _ollama_llama_pids() if env_truthy("SCRAPER_PX_X11_PAUSE_OLLAMA", "1") else []
     if paused:
         log(f"pause_ollama pids={paused}")
-        _signal_pids(paused, signal.SIGSTOP)
+        stopped = _signal_pids(paused, signal.SIGSTOP)
+        if len(stopped) < len(paused):
+            raise RuntimeError(
+                f"ollama_pause_failed stopped={stopped} wanted={paused} — refuse inject"
+            )
         time.sleep(0.15)
     wall0 = time.perf_counter()
     log(
@@ -1287,6 +1376,21 @@ def run_once(args) -> int:
                 log(f"cold_chrome_settle wait_s={settle_s:.2f} cold_remaining_ms={cold_left}")
                 time.sleep(settle_s)
 
+            # Refuse to burn a try when ollama cannot be paused (root llama + EPERM).
+            pause_ok, ollama_pids = ollama_pause_preflight()
+            if not pause_ok:
+                focus_skips += 1
+                log(
+                    "SKIP attempt — cannot pause ollama "
+                    f"pids={ollama_pids} skips={focus_skips}/{max_focus_skips}"
+                )
+                if focus_skips >= max_focus_skips:
+                    log("ABORT ollama pause never acquired — not burning wall attempts")
+                    rc = 2
+                    break
+                time.sleep(choose_same_wall_gap_s())
+                continue
+
             # Prove document focus BEFORE burning a wall attempt (xdotool ok is not enough).
             # Heavy Playwright CDP peek here — then settle so inject Δt stays faithful.
             focus_info = ensure_captcha_document_focus(
@@ -1328,7 +1432,24 @@ def run_once(args) -> int:
                 log(f"pre-inject activate_tab failed: {exc}")
             focus_flight_chrome(display, wid=flight_wid)
             time.sleep(0.25)
-            timing = inject(plan, display=display)
+            try:
+                timing = inject(plan, display=display)
+            except RuntimeError as exc:
+                if "ollama_pause_failed" in str(exc):
+                    log(f"ABORT inject: {exc}")
+                    # Undo the attempt we just recorded — timing was never faithful.
+                    entry2 = normalize_wall_entry((state.get("walls") or {}).get(wall_uuid))
+                    entry2["attempts"] = max(0, int(entry2.get("attempts") or 1) - 1)
+                    entry2["status"] = "pending" if entry2["attempts"] == 0 else "attempted"
+                    state.setdefault("walls", {})[wall_uuid] = entry2
+                    atts = list(state.get("attempts") or [])
+                    if atts:
+                        atts.pop()
+                    state["attempts"] = atts
+                    save_state(state_path, state)
+                    rc = 2
+                    break
+                raise
             clear = poll_cleared(cdp, timeout_s=args.clear_timeout)
             timing.update(clear)
             timing["approach_ratio"] = (
