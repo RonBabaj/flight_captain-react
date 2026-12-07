@@ -155,6 +155,68 @@ test('auto-hold off reuses existing captcha tab instead of newPage (anti-rearm)'
   assert.notEqual(picked, null);
 });
 
+test('prefer captcha over bare Sky homepage (homepage deep-link re-arms PX)', () => {
+  const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
+  const isHealthySkyResultsUrl = (url) => {
+    const u = String(url || '');
+    if (!u || isCaptchaHardUrl(u)) return false;
+    if (!/skyscanner\.(fr|net|com)\//i.test(u)) return false;
+    return /\/transport\/(vols|flights)\//i.test(u);
+  };
+  const isSkyBareHomeUrl = (url) => {
+    const u = String(url || '');
+    if (!u || /^about:blank$/i.test(u) || isCaptchaHardUrl(u)) return false;
+    if (!/skyscanner\.(fr|net|com)\//i.test(u)) return false;
+    if (isHealthySkyResultsUrl(u)) return false;
+    try {
+      const path = new URL(u).pathname || '/';
+      return path === '/' || path === '';
+    } catch {
+      return true;
+    }
+  };
+  const pages = [
+    'https://www.skyscanner.fr/',
+    'https://www.skyscanner.fr/sttc/px/captcha-v2/index.html?uuid=2',
+    'about:blank',
+  ];
+  assert.equal(isSkyBareHomeUrl(pages[0]), true);
+  assert.equal(isHealthySkyResultsUrl(pages[0]), false);
+  // Pick order: results → captcha → never bare home
+  assert.equal(pages.find((u) => isHealthySkyResultsUrl(u)), undefined);
+  assert.equal(pages.find((u) => isCaptchaHardUrl(u)), pages[1]);
+  assert.equal(pages.find((u) => isSkyBareHomeUrl(u)), pages[0]);
+});
+
+test('skyUrlIsColdDeepLinkSource covers blank and bare home', () => {
+  const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
+  const isHealthySkyResultsUrl = (url) =>
+    /skyscanner\./i.test(url) && /\/transport\/(vols|flights)\//i.test(url) && !isCaptchaHardUrl(url);
+  const isSkyBareHomeUrl = (url) => {
+    const u = String(url || '');
+    if (!u || /^about:blank$/i.test(u) || isCaptchaHardUrl(u) || isHealthySkyResultsUrl(u)) return false;
+    if (!/skyscanner\./i.test(u)) return false;
+    try {
+      return (new URL(u).pathname || '/') === '/';
+    } catch {
+      return true;
+    }
+  };
+  const skyUrlIsColdDeepLinkSource = (url) => {
+    const u = String(url || '');
+    return !u || /^about:blank$/i.test(u) || isSkyBareHomeUrl(u);
+  };
+  assert.equal(skyUrlIsColdDeepLinkSource('about:blank'), true);
+  assert.equal(skyUrlIsColdDeepLinkSource(''), true);
+  assert.equal(skyUrlIsColdDeepLinkSource('https://www.skyscanner.fr/'), true);
+  assert.equal(
+    skyUrlIsColdDeepLinkSource(
+      'https://www.skyscanner.fr/transport/vols/tlv/prg/261218/261225/?adultsv2=1',
+    ),
+    false,
+  );
+});
+
 test('already-on-captcha fail fast skips goto when auto-hold off', () => {
   const autoHold = false;
   const earlyUrl = 'https://www.skyscanner.fr/sttc/px/captcha-v2/index.html';

@@ -125,6 +125,25 @@ function isHealthySkyResultsUrl(url) {
   return /\/transport\/(vols|flights)\//i.test(u);
 }
 
+/** Bare Sky marketing/home URL (not results, not captcha). Deep-linking from here re-arms PX. */
+function isSkyBareHomeUrl(url) {
+  const u = String(url || '');
+  if (!u || /^about:blank$/i.test(u) || isCaptchaHardUrl(u)) return false;
+  if (!SITE_HOST.skyscanner.test(u)) return false;
+  if (isHealthySkyResultsUrl(u)) return false;
+  try {
+    const path = new URL(u).pathname || '/';
+    return path === '/' || path === '' || /^\/(g\/|news|inspire|direkt)/i.test(path);
+  } catch {
+    return true;
+  }
+}
+
+function skyUrlIsColdDeepLinkSource(url) {
+  const u = String(url || '');
+  return !u || /^about:blank$/i.test(u) || isSkyBareHomeUrl(u);
+}
+
 /** Prefer an already-open OTA tab (human-warmed) over a fresh tab that often hits bot walls. */
 async function pickReusablePage(context, site, opts = {}) {
   // Booking resolve MUST reuse a warmed Sky tab — SCRAPER_SKY_FRESH_TAB=1 is for
@@ -139,6 +158,35 @@ async function pickReusablePage(context, site, opts = {}) {
   }
   const pat = SITE_HOST[site];
   if (!pat || !context) return null;
+
+  // 1) Prefer a real dated/listing results tab (warm scrape / resolve).
+  if (site === 'skyscanner') {
+    for (const p of context.pages()) {
+      let url = '';
+      try {
+        url = p.url();
+      } catch {
+        continue;
+      }
+      if (!isHealthySkyResultsUrl(url)) continue;
+      if (await pageLooksBlocked(p)) continue;
+      return p;
+    }
+    // 2) Sticky VNC: reuse captcha-v2 for fail-fast — never open a cold tab beside it.
+    // Prefer this over bare homepage; homepage + deep-link was the e2e PX re-arm path.
+    if (keepCaptchaTabsForVnc() && pxSolveAttempts() === 0) {
+      for (const p of context.pages()) {
+        let url = '';
+        try {
+          url = p.url();
+        } catch {
+          continue;
+        }
+        if (isCaptchaHardUrl(url)) return p;
+      }
+    }
+  }
+
   for (const p of context.pages()) {
     let url = '';
     try {
@@ -147,25 +195,12 @@ async function pickReusablePage(context, site, opts = {}) {
       continue;
     }
     if (isCaptchaHardUrl(url)) continue;
-    // about:blank is not a warmed listing — never treat it as reuse for resolve.
+    // about:blank / bare Sky home are not warm listings — never treat as reuse.
     if (!url || /^about:blank$/i.test(url)) continue;
+    if (site === 'skyscanner' && isSkyBareHomeUrl(url)) continue;
     if (!pat.test(url)) continue;
     if (await pageLooksBlocked(p)) continue;
     return p;
-  }
-  // Away / sticky path: auto-hold off + captcha-v2 already open → reuse that tab.
-  // Returning null here used to context.newPage()+goto search and spawn more PX walls
-  // (reputation burn) while still returning offers=0. Fail-fast on the existing Hold tab.
-  if (site === 'skyscanner' && keepCaptchaTabsForVnc() && pxSolveAttempts() === 0) {
-    for (const p of context.pages()) {
-      let url = '';
-      try {
-        url = p.url();
-      } catch {
-        continue;
-      }
-      if (isCaptchaHardUrl(url)) return p;
-    }
   }
   return null;
 }
@@ -542,4 +577,6 @@ module.exports = {
   keepCaptchaTabsForVnc,
   isCaptchaHardUrl,
   isHealthySkyResultsUrl,
+  isSkyBareHomeUrl,
+  skyUrlIsColdDeepLinkSource,
 };

@@ -147,6 +147,23 @@ sudo chown "$USER_RUN:$USER_RUN" /var/log/flight-chrome.log 2>/dev/null || true
 # Chrome CDP binds loopback on modern builds; Docker reachability is via socat on GATEWAY_PORT.
 mapfile -t CHROME_PROXY_EXTRA < <(chrome_proxy_args || true)
 
+# Fresh Chrome process starts on about:blank — Sky deep-links from a wiped tab re-arm PX.
+# Always stamp chrome-restarted-at (+ quiet) so skyGovernor cold_chrome defers nav.
+mark_flight_chrome_restarted() {
+  local state_dir="${FLIGHT_SCRAPER_STATE_DIR:-/var/lib/flight-scraper}"
+  local restarted_at="${FLIGHT_CHROME_RESTARTED_AT:-${state_dir}/chrome-restarted-at}"
+  local quiet_file="${state_dir}/sky-quiet-until"
+  local cold_ms="${FLIGHT_CHROME_COLD_MS:-900000}"
+  mkdir -p "$state_dir" 2>/dev/null || true
+  date -Is >"$restarted_at" 2>/dev/null || true
+  local until_ms
+  until_ms="$(python3 -c "import time; print(int(time.time()*1000)+int('${cold_ms}'))" 2>/dev/null || true)"
+  if [[ -n "$until_ms" ]]; then
+    printf '%s\n' "$until_ms" >"$quiet_file" 2>/dev/null || true
+    log "sky quiet after Chrome start until_ms=${until_ms} cold_ms=${cold_ms}"
+  fi
+}
+
 log "Starting Google Chrome on DISPLAY=${DISPLAY} port=${PORT} profile=${PROFILE}"
 sudo -u "$USER_RUN" env DISPLAY="$DISPLAY" nohup google-chrome-stable \
   --remote-debugging-port="${PORT}" \
@@ -167,6 +184,7 @@ sudo -u "$USER_RUN" env DISPLAY="$DISPLAY" nohup google-chrome-stable \
 for _ in $(seq 1 30); do
   if curl -sf "http://127.0.0.1:${PORT}/json/version" >/dev/null 2>&1; then
     log "OK: Chrome CDP ready on ${PORT}"
+    mark_flight_chrome_restarted
     ensure_gateway_proxy "$PROXY_GW"
     exit 0
   fi
