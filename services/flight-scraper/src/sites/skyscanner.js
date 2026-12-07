@@ -597,6 +597,14 @@ async function scrapeSkyscanner(req, config) {
           const { chromeColdRemainingMs, chromeRecentlyRestarted } = require('../browser/cdpHeal');
           if (skyUrlIsColdDeepLinkSource(earlyUrl)) {
             const coldMs = chromeColdRemainingMs();
+            // Fresh about:blank deep-links always re-arm PX (sess_dnegv4obx5q4). Never goto.
+            if (!earlyUrl || /^about:blank$/i.test(earlyUrl)) {
+              console.log(
+                '[flight-scraper] sky refuse deep-link from about:blank — need home/results/captcha tab',
+              );
+              endedOnWall = false;
+              return [];
+            }
             if (coldMs > 0 || chromeRecentlyRestarted()) {
               console.log(
                 `[flight-scraper] sky refuse cold deep-link from blank/home (coldMs=${coldMs}) url=${String(earlyUrl).slice(0, 80)}`,
@@ -605,7 +613,7 @@ async function scrapeSkyscanner(req, config) {
               return [];
             }
             console.log(
-              `[flight-scraper] sky deep-link from blank/home url=${String(earlyUrl).slice(0, 80)} — high PX risk`,
+              `[flight-scraper] sky deep-link from home tab url=${String(earlyUrl).slice(0, 80)}`,
             );
           }
           // Governor already decided we may navigate (or governor off). Safety net:

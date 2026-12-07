@@ -195,12 +195,27 @@ async function pickReusablePage(context, site, opts = {}) {
       continue;
     }
     if (isCaptchaHardUrl(url)) continue;
-    // about:blank / bare Sky home are not warm listings — never treat as reuse.
+    // about:blank is never a reuse target (fresh tab → deep-link re-arms PX).
     if (!url || /^about:blank$/i.test(url)) continue;
+    // Bare Sky home is handled below as last resort (better than newPage blank).
     if (site === 'skyscanner' && isSkyBareHomeUrl(url)) continue;
     if (!pat.test(url)) continue;
     if (await pageLooksBlocked(p)) continue;
     return p;
+  }
+  // 3) Sticky Sky: reuse bare homepage in the same profile instead of context.newPage()
+  // about:blank. sess_dnegv4obx5q4 deep-linked from a fresh blank tab into PX after we
+  // skipped the existing skyscanner.fr/ tab.
+  if (site === 'skyscanner') {
+    for (const p of context.pages()) {
+      let url = '';
+      try {
+        url = p.url();
+      } catch {
+        continue;
+      }
+      if (isSkyBareHomeUrl(url)) return p;
+    }
   }
   return null;
 }
