@@ -596,8 +596,21 @@ async function scrapeSkyscanner(req, config) {
           // Deep-link from about:blank / bare homepage after a Chrome wipe re-arms PX
           // even when cold_chrome quiet already expired (restart not stamped). Refuse
           // that cold start — wait for a warm listing or captcha fail-fast tab.
-          const { skyUrlIsColdDeepLinkSource } = require('../browser/session');
+          const {
+            skyUrlIsColdDeepLinkSource,
+            isHealthySkyResultsUrl,
+          } = require('../browser/session');
           const { chromeColdRemainingMs, chromeRecentlyRestarted } = require('../browser/cdpHeal');
+          const { loadLastSkyNavAt } = require('../browser/skyPace');
+          // Defense: never goto from a mismatched results tab (pickReusablePage should
+          // have handed us home; sess_dnetv50sr2ly ATH→LIS proved the generic loop leak).
+          if (isHealthySkyResultsUrl(earlyUrl)) {
+            console.log(
+              `[flight-scraper] sky refuse goto from mismatched listing url=${String(earlyUrl).slice(0, 100)}`,
+            );
+            endedOnWall = false;
+            return [];
+          }
           if (skyUrlIsColdDeepLinkSource(earlyUrl)) {
             const coldMs = chromeColdRemainingMs();
             // Fresh about:blank deep-links always re-arm PX (sess_dnegv4obx5q4). Never goto.
@@ -614,6 +627,27 @@ async function scrapeSkyscanner(req, config) {
               );
               endedOnWall = false;
               return [];
+            }
+            // Long idle (hours) then first deep-link re-arms PX every time in prod.
+            // Soft-rewarm the home tab before goto (scroll + longer human pause).
+            const lastNav = loadLastSkyNavAt();
+            const idleMs = lastNav ? Date.now() - lastNav : Number.POSITIVE_INFINITY;
+            const rewarmAfter = Math.min(
+              Math.max(Number(process.env.SCRAPER_SKY_IDLE_REWARM_MS || 2_700_000) || 2_700_000, 600_000),
+              6 * 3600_000,
+            );
+            if (idleMs >= rewarmAfter) {
+              console.log(
+                `[flight-scraper] sky idle rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter}`,
+              );
+              try {
+                await page.mouse.move(420 + Math.random() * 200, 280 + Math.random() * 120);
+                await page.evaluate(() => window.scrollBy(0, 180 + Math.floor(Math.random() * 220)));
+              } catch {
+                /* ignore */
+              }
+              await humanSkyPause(page);
+              await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 2000)));
             }
             console.log(
               `[flight-scraper] sky deep-link from home tab url=${String(earlyUrl).slice(0, 80)}`,

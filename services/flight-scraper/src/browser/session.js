@@ -207,6 +207,10 @@ async function pickReusablePage(context, site, opts = {}) {
     if (!url || /^about:blank$/i.test(url)) continue;
     // Bare Sky home is handled below as last resort (better than newPage blank).
     if (site === 'skyscanner' && isSkyBareHomeUrl(url)) continue;
+    // CRITICAL: mismatched Sky listings were skipped in step 1, but this generic
+    // loop still returned them (sess_dnetv50sr2ly ATH tab → LIS goto → PX).
+    // Results tabs are only eligible via step 1 (match) — never here.
+    if (site === 'skyscanner' && isHealthySkyResultsUrl(url)) continue;
     if (!pat.test(url)) continue;
     if (await pageLooksBlocked(p)) continue;
     return p;
