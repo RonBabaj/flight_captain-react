@@ -189,6 +189,59 @@ test('prefer captcha over bare Sky homepage (homepage deep-link re-arms PX)', ()
 });
 
 
+test('generic loop must not reclaim mismatched Sky listing after step-1 skip', () => {
+  // Mirrors pickReusablePage fall-through that leaked ATH→LIS (sess_dnetv50sr2ly).
+  const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
+  const isHealthySkyResultsUrl = (url) =>
+    /skyscanner\./i.test(url) && /\/transport\/(vols|flights)\//i.test(url) && !isCaptchaHardUrl(url);
+  const isSkyBareHomeUrl = (url) => {
+    const u = String(url || '');
+    if (!u || /^about:blank$/i.test(u) || isCaptchaHardUrl(u) || isHealthySkyResultsUrl(u)) return false;
+    if (!/skyscanner\./i.test(u)) return false;
+    try {
+      return (new URL(u).pathname || '/') === '/';
+    } catch {
+      return true;
+    }
+  };
+  const skyResultsPathKey = (href) => {
+    try {
+      const u = new URL(String(href || ''));
+      let p = u.pathname.replace(/\/+$/, '') || '/';
+      return `${u.hostname.toLowerCase()}${p.toLowerCase()}`;
+    } catch {
+      return String(href || '')
+        .split('?')[0]
+        .replace(/\/+$/, '')
+        .toLowerCase();
+    }
+  };
+  const skyTabMatchesSearch = (a, b) => skyResultsPathKey(a) === skyResultsPathKey(b);
+  const pages = [
+    'https://www.skyscanner.fr/transport/vols/tlv/ath/261222/261229/?adultsv2=1',
+    'https://www.skyscanner.fr/',
+    'about:blank',
+  ];
+  const target = 'https://www.skyscanner.fr/transport/vols/tlv/lis/261218/261225/?adultsv2=1';
+  // step 1: matching results only
+  let picked = pages.find((u) => isHealthySkyResultsUrl(u) && skyTabMatchesSearch(u, target));
+  // generic loop: skip results + home + blank
+  if (!picked) {
+    picked = pages.find(
+      (u) =>
+        u &&
+        !/^about:blank$/i.test(u) &&
+        !isCaptchaHardUrl(u) &&
+        !isSkyBareHomeUrl(u) &&
+        !isHealthySkyResultsUrl(u) &&
+        /skyscanner\./i.test(u),
+    );
+  }
+  // last resort home
+  if (!picked) picked = pages.find((u) => isSkyBareHomeUrl(u));
+  assert.equal(picked, 'https://www.skyscanner.fr/');
+});
+
 test('mismatched Sky listing is skipped when targetUrl set — prefer home', () => {
   const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
   const isHealthySkyResultsUrl = (url) =>
