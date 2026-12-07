@@ -188,6 +188,26 @@ test('prefer captcha over bare Sky homepage (homepage deep-link re-arms PX)', ()
   assert.equal(pages.find((u) => isSkyBareHomeUrl(u)), pages[0]);
 });
 
+
+test('bare Sky home is last-resort reuse before newPage blank', () => {
+  const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
+  const isHealthySkyResultsUrl = (url) =>
+    /skyscanner\./i.test(url) && /\/transport\/(vols|flights)\//i.test(url) && !isCaptchaHardUrl(url);
+  const isSkyBareHomeUrl = (url) => {
+    const u = String(url || '');
+    if (!u || /^about:blank$/i.test(u) || isCaptchaHardUrl(u) || isHealthySkyResultsUrl(u)) return false;
+    if (!/skyscanner\./i.test(u)) return false;
+    try { return (new URL(u).pathname || '/') === '/'; } catch { return true; }
+  };
+  const pages = ['about:blank', 'https://www.skyscanner.fr/', 'about:blank'];
+  const results = pages.find((u) => isHealthySkyResultsUrl(u));
+  const captcha = pages.find((u) => isCaptchaHardUrl(u));
+  const home = pages.find((u) => isSkyBareHomeUrl(u));
+  assert.equal(results, undefined);
+  assert.equal(captcha, undefined);
+  assert.equal(home, 'https://www.skyscanner.fr/');
+});
+
 test('skyUrlIsColdDeepLinkSource covers blank and bare home', () => {
   const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
   const isHealthySkyResultsUrl = (url) =>
