@@ -694,6 +694,108 @@ def activate_tab(cdp_base: str, tab_id: str) -> None:
         resp.read()
 
 
+def captcha_document_focus(cdp_base: str) -> dict:
+    """Return {ok, hasFocus, visibilityState, url} for the captcha-v2 page.
+
+    Window focus (xdotool) can be correct while document.hasFocus() is false after a
+    cold Chrome restart / CDP geometry peek — PX Hold then times perfectly but never clears.
+    """
+    script = r"""
+const pw=require("playwright");
+(async()=>{
+  const b=await pw.chromium.connectOverCDP(process.env.CDP_URL);
+  const p=b.contexts().flatMap(c=>c.pages()).find(x=>(x.url()||"").includes("captcha-v2"));
+  if(!p){ console.log(JSON.stringify({ok:false,reason:"no_captcha_page"})); await b.close(); return; }
+  await p.bringToFront().catch(()=>{});
+  const info=await p.evaluate(()=>({
+    hasFocus: document.hasFocus(),
+    visibilityState: document.visibilityState,
+    url: location.href.slice(0,160),
+    readyState: document.readyState,
+    hasPx: !!document.getElementById("px-captcha"),
+  }));
+  console.log(JSON.stringify({ok:true,...info}));
+  await b.close();
+})().catch(e=>{ console.log(JSON.stringify({ok:false,err:String(e)})); process.exit(0); });
+"""
+    cdp = os.environ.get("SCRAPER_PX_X11_REPLAY_CDP_DOCKER", "http://172.16.2.1:9224")
+    try:
+        proc = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "-e",
+                f"CDP_URL={cdp}",
+                "-w",
+                "/app",
+                "flight-scraper",
+                "node",
+                "-e",
+                script,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as err:
+        return {"ok": False, "err": str(err)}
+    line = (proc.stdout or "").strip().splitlines()
+    if not line:
+        return {"ok": False, "err": (proc.stderr or "")[:200]}
+    try:
+        return json.loads(line[-1])
+    except json.JSONDecodeError:
+        return {"ok": False, "err": "bad_json"}
+
+
+def ensure_captcha_document_focus(
+    cdp_base: str, tab_id: str, display: str, flight_wid: str, attempts: int = 3
+) -> dict:
+    """Activate captcha tab + Flight window until document.hasFocus() or attempts exhausted."""
+    last: dict = {}
+    for i in range(max(1, attempts)):
+        try:
+            activate_tab(cdp_base, tab_id)
+        except Exception as exc:  # noqa: BLE001 — best-effort before inject
+            log(f"ensure_focus activate_tab failed: {exc}")
+        focus_flight_chrome(display, wid=flight_wid)
+        time.sleep(0.35 + 0.15 * i)
+        last = captcha_document_focus(cdp_base)
+        log(f"ensure_focus try={i+1}/{attempts} {json.dumps(last)}")
+        if last.get("ok") and last.get("hasFocus") and last.get("visibilityState") == "visible":
+            return last
+        # CDP peek / bringToFront can steal then drop focus — re-raise window.
+        focus_flight_chrome(display, wid=flight_wid)
+        time.sleep(0.25)
+    return last
+
+
+def chrome_cold_remaining_ms() -> int:
+    """Mirror scraper cdpHeal cold window — Hold after cold restart needs extra settle."""
+    path = os.environ.get(
+        "SCRAPER_CHROME_RESTARTED_AT", "/var/lib/flight-scraper/chrome-restarted-at"
+    )
+    window_ms = env_int("SCRAPER_CHROME_COLD_MS", 15 * 60 * 1000)
+    try:
+        raw = Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return 0
+    try:
+        restarted = int(raw)
+    except ValueError:
+        try:
+            # ISO timestamp from watchdog
+            restarted = int(datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp() * 1000)
+        except ValueError:
+            return 0
+    # watchdog writes ISO; scraper may write epoch ms — handle both
+    if restarted < 10_000_000_000:  # seconds
+        restarted *= 1000
+    now = int(time.time() * 1000)
+    return max(0, (restarted + window_ms) - now)
+
+
 def captcha_uuid_from_url(url: str) -> str | None:
     m = UUID_RE.search(url or "")
     return m.group(1) if m else None
@@ -1074,6 +1176,8 @@ def run_once(args) -> int:
     lock_path = args.lock
     lock_held = False
     rc = 1
+    focus_skips = 0
+    max_focus_skips = env_int("SCRAPER_PX_X11_FOCUS_SKIPS", 5)
 
     try:
         while True:
@@ -1121,6 +1225,35 @@ def run_once(args) -> int:
                     break
                 lock_held = True
 
+            cold_left = chrome_cold_remaining_ms()
+            if cold_left > 0:
+                # Cold Chrome after watchdog restart: widget/focus often not ready yet.
+                settle_s = min(8.0, max(1.5, cold_left / 1000.0 * 0.01))
+                log(f"cold_chrome_settle wait_s={settle_s:.2f} cold_remaining_ms={cold_left}")
+                time.sleep(settle_s)
+
+            # Prove document focus BEFORE burning a wall attempt (xdotool ok is not enough).
+            focus_info = ensure_captcha_document_focus(
+                cdp, caps_now[0]["id"], display, flight_wid, attempts=3
+            )
+            if not (
+                focus_info.get("ok")
+                and focus_info.get("hasFocus")
+                and focus_info.get("visibilityState") == "visible"
+            ):
+                focus_skips += 1
+                log(
+                    "SKIP attempt — captcha document not focused "
+                    f"(window may be ok) skips={focus_skips}/{max_focus_skips}: {json.dumps(focus_info)}"
+                )
+                if focus_skips >= max_focus_skips:
+                    log("ABORT focus never acquired — not burning wall attempts")
+                    rc = 2
+                    break
+                # Short gap then re-check wall; do not increment attempts.
+                time.sleep(choose_same_wall_gap_s())
+                continue
+
             state = record_wall_attempt(state, wall_uuid)
             save_state(state_path, state)
             entry = normalize_wall_entry((state.get("walls") or {}).get(wall_uuid)) if wall_uuid else {
@@ -1128,10 +1261,10 @@ def run_once(args) -> int:
             }
             log(f"ATTEMPT wall={wall_uuid} n={entry.get('attempts')}/{wall_cap}")
 
+            # Re-assert focus immediately before inject (geometry CDP peek can blur).
             activate_tab(cdp, caps_now[0]["id"])
-            # Same Flight wid as geometry — never search|tail -1 (Facebook focus trap).
             focus_flight_chrome(display, wid=flight_wid)
-            time.sleep(0.4)
+            time.sleep(0.35)
             timing = inject(plan, display=display)
             clear = poll_cleared(cdp, timeout_s=args.clear_timeout)
             timing.update(clear)

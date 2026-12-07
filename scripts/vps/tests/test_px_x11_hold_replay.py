@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -341,6 +342,58 @@ class TestPxX11HoldReplay(unittest.TestCase):
         for c in activated:
             self.assertEqual(c[-1], "16777218")
             self.assertNotEqual(c[-1], "2097154")
+
+    def test_chrome_cold_remaining_ms_iso_and_epoch(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "chrome-restarted-at"
+            os.environ["SCRAPER_CHROME_RESTARTED_AT"] = str(p)
+            os.environ["SCRAPER_CHROME_COLD_MS"] = "900000"
+            # Fresh ISO restart → cold remaining > 0
+            p.write_text(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00") + "\n")
+            left = self.m.chrome_cold_remaining_ms()
+            self.assertGreater(left, 800000)
+            self.assertLessEqual(left, 900000)
+            # Ancient epoch ms → cold expired
+            p.write_text("1000000000000\n")
+            self.assertEqual(self.m.chrome_cold_remaining_ms(), 0)
+
+    def test_ensure_captcha_document_focus_retries_until_has_focus(self):
+        calls = {"n": 0}
+        orig_activate = self.m.activate_tab
+        orig_focus = self.m.focus_flight_chrome
+        orig_doc = self.m.captcha_document_focus
+        orig_sleep = self.m.time.sleep
+
+        def fake_activate(cdp, tab_id):  # noqa: ARG001
+            calls["n"] += 1
+
+        def fake_focus(display, wid=None):  # noqa: ARG001
+            return wid or "1"
+
+        def fake_doc_focus(cdp):  # noqa: ARG001
+            # Fail once, then succeed — mirrors cold-restart blur then settle.
+            if calls["n"] < 2:
+                return {"ok": True, "hasFocus": False, "visibilityState": "visible"}
+            return {"ok": True, "hasFocus": True, "visibilityState": "visible", "hasPx": True}
+
+        try:
+            self.m.activate_tab = fake_activate
+            self.m.focus_flight_chrome = fake_focus
+            self.m.captcha_document_focus = fake_doc_focus
+            self.m.time.sleep = lambda _s: None
+            out = self.m.ensure_captcha_document_focus(
+                "http://cdp", "tab1", ":99", "16777218", attempts=3
+            )
+            self.assertTrue(out.get("hasFocus"))
+            self.assertGreaterEqual(calls["n"], 2)
+        finally:
+            self.m.activate_tab = orig_activate
+            self.m.focus_flight_chrome = orig_focus
+            self.m.captcha_document_focus = orig_doc
+            self.m.time.sleep = orig_sleep
 
 
 if __name__ == "__main__":
