@@ -160,8 +160,14 @@ PY
   if [[ -n "$skip_reason" ]]; then
     log "skip invoke reason=$skip_reason"
     # Longer backoff when policy already blocked — avoid 30s ABORT spam.
+    # Exception: search_busy — scrape is mid-flight; retry on the next poll so Hold
+    # starts as soon as the busy flag drops (sess_dnetv50sr2ly lost ~2m to 120s sleep).
     if [[ "$MODE" == "trial-once" ]]; then
       exit 3
+    fi
+    if [[ "$skip_reason" == "search_busy" ]]; then
+      sleep "$POLL_S"
+      continue
     fi
     backoff=120
     if [[ "$POLL_S" -gt "$backoff" ]]; then backoff=$POLL_S; fi
