@@ -461,6 +461,24 @@ def wall_still_up(cdp: str, wall_uuid: str | None) -> tuple[bool, list]:
     return True, caps
 
 
+def clear_sky_block_until(reason: str = "post-clear") -> None:
+    """Clear sky-block-until so scrapes may deep-link again after Hold PASS.
+
+    noteSkyscannerBlocked() writes a 4h warm/scrape reputation window. Without
+    clearing it on Hold PASS, the next search still deep-links while PX-hot and
+    re-arms (sess_dneu9yamp8yj after 5a7016e0 clear).
+    """
+    block_path = os.environ.get(
+        "SCRAPER_SKY_BLOCK_UNTIL", "/var/lib/flight-scraper/sky-block-until"
+    )
+    try:
+        Path(block_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(block_path).write_text("0\n", encoding="utf-8")
+        log(f"{reason} cleared sky-block-until path={block_path}")
+    except OSError as exc:
+        log(f"{reason} clear sky-block-until failed: {exc}")
+
+
 def write_sky_quiet(reason: str = "post-clear") -> tuple[bool, str]:
     """Extend sky-quiet-until so the governor defers Sky gotos (anti re-arm).
 
@@ -483,6 +501,9 @@ def write_sky_quiet(reason: str = "post-clear") -> tuple[bool, str]:
             pass
         Path(quiet_path).parent.mkdir(parents=True, exist_ok=True)
         Path(quiet_path).write_text(f"{until}\n", encoding="utf-8")
+        # Only clear the 4h block on successful clear — not on exhaust.
+        if reason == "post-clear":
+            clear_sky_block_until(reason)
         msg = f"{reason} quiet written path={quiet_path} until_ms={until} quiet_ms={quiet_ms}"
         log(msg)
         return True, msg

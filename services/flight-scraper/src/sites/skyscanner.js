@@ -602,11 +602,22 @@ async function scrapeSkyscanner(req, config) {
           } = require('../browser/session');
           const { chromeColdRemainingMs, chromeRecentlyRestarted } = require('../browser/cdpHeal');
           const { loadLastSkyNavAt } = require('../browser/skyPace');
+          const { isSkyscannerBlocked } = require('../warm');
           // Defense: never goto from a mismatched results tab (pickReusablePage should
           // have handed us home; sess_dnetv50sr2ly ATH→LIS proved the generic loop leak).
           if (isHealthySkyResultsUrl(earlyUrl)) {
             console.log(
               `[flight-scraper] sky refuse goto from mismatched listing url=${String(earlyUrl).slice(0, 100)}`,
+            );
+            endedOnWall = false;
+            return [];
+          }
+          // While sky-block-until is active (4h after PX), deep-links re-arm walls
+          // (sess_dneu9yamp8yj). Only matching-listing reuse is safe until Hold PASS
+          // clears the block file.
+          if (isSkyscannerBlocked()) {
+            console.log(
+              '[flight-scraper] sky refuse deep-link while sky-block-until active — wait Hold clear',
             );
             endedOnWall = false;
             return [];
