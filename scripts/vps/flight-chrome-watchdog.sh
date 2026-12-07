@@ -4,7 +4,7 @@
 # Failure mode we hit in prod: Chrome dies or DevTools wedges → Playwright
 # connectOverCDP ECONNRESET → Sky/Kiwi return 0 while GF2 still works.
 #
-#   flight-chrome-watchdog.sh once     # one-shot heal (deploy / manual)
+#   flight-chrome-watchdog.sh once     # one-shot heal (rollout / manual)
 #   flight-chrome-watchdog.sh daemon   # systemd Type=simple loop
 set -euo pipefail
 
@@ -137,6 +137,16 @@ kill_flight_chrome() {
 mark_chrome_restarted() {
   mkdir -p "$(dirname "$RESTARTED_AT")" 2>/dev/null || true
   date -Is >"$RESTARTED_AT" 2>/dev/null || true
+  # Sky goto on a freshly restarted Chrome re-arms PerimeterX. Extend governor quiet
+  # for the cold window so scrapes serve cache/quiet instead of navigating into captcha.
+  local quiet_file="${STATE_DIR}/sky-quiet-until"
+  local cold_ms="${FLIGHT_CHROME_COLD_MS:-900000}"
+  local until_ms
+  until_ms="$(python3 -c "import time; print(int(time.time()*1000)+int('${cold_ms}'))" 2>/dev/null || true)"
+  if [[ -n "$until_ms" ]]; then
+    printf '%s\n' "$until_ms" >"$quiet_file" 2>/dev/null || true
+    log "sky quiet extended after Chrome restart until_ms=${until_ms} cold_ms=${cold_ms}"
+  fi
 }
 
 run_ensure() {
@@ -221,8 +231,26 @@ check_once() {
   fi
 
   if ! (( http_ok )); then
-    restart_chrome "down" 0 || true
-    return 0
+    # Rollout / systemd restart of this daemon can race a healthy Chrome for a few
+    # seconds. Settle before declaring down — false "down" heals wipe warm Sky tabs.
+    local settle=0
+    for _ in 1 2 3 4 5; do
+      sleep 2
+      if cdp_http_ok; then
+        http_ok=1
+        settle=1
+        log "CDP settled after brief miss — keep Chrome session"
+        break
+      fi
+    done
+    if ! (( http_ok )); then
+      restart_chrome "down" 0 || true
+      return 0
+    fi
+    cdp_ws_ok && ws_ok=1
+    if (( settle )) && ! gateway_ok; then
+      soft_heal_gateway
+    fi
   fi
 
   if ! (( ws_ok )); then

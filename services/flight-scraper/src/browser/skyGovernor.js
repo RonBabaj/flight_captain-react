@@ -257,6 +257,13 @@ function nextNavAllowedAt(now = Date.now()) {
   loadLastSkyNavAt();
   const minWait = skyNavWaitMs(now);
   const quietWait = quietRemainingMs(now);
+  let coldWait = 0;
+  try {
+    const { chromeColdRemainingMs } = require('./cdpHeal');
+    coldWait = chromeColdRemainingMs(now);
+  } catch {
+    /* ignore */
+  }
   pruneNavLog(now);
   let budgetWait = 0;
   const budget = navBudget();
@@ -264,7 +271,7 @@ function nextNavAllowedAt(now = Date.now()) {
     const oldest = Math.min(...navLog);
     budgetWait = Math.max(0, oldest + navWindowMs() - now);
   }
-  return now + Math.max(minWait, quietWait, budgetWait);
+  return now + Math.max(minWait, quietWait, coldWait, budgetWait);
 }
 
 function canNavigateNow(now = Date.now()) {
@@ -272,6 +279,17 @@ function canNavigateNow(now = Date.now()) {
   const quietMs = quietRemainingMs(now);
   if (quietMs > 0) {
     return { ok: false, reason: 'quiet', waitMs: quietMs };
+  }
+  // Cold Chrome after watchdog/rollout restart: Sky nav re-arms PerimeterX.
+  // Defer (cache/quiet UX) until the cold window ends — do not goto.
+  try {
+    const { chromeColdRemainingMs } = require('./cdpHeal');
+    const coldMs = chromeColdRemainingMs(now);
+    if (coldMs > 0) {
+      return { ok: false, reason: 'cold_chrome', waitMs: coldMs };
+    }
+  } catch {
+    /* cdpHeal optional in unit tests without the module path */
   }
   const minWait = skyNavWaitMs(now);
   if (minWait > 0) {
@@ -365,14 +383,23 @@ function cacheResultPayload(entry, status) {
 
 function deferPayload(decision, entry) {
   const waitMs = decision.waitMs || Math.max(0, nextNavAllowedAt() - Date.now());
-  const status = decision.reason === 'quiet' ? 'quiet' : decision.reason === 'budget' ? 'queued' : 'paced';
+  const status =
+    decision.reason === 'quiet'
+      ? 'quiet'
+      : decision.reason === 'cold_chrome'
+        ? 'quiet'
+        : decision.reason === 'budget'
+          ? 'queued'
+          : 'paced';
+  const reasonLabel =
+    decision.reason === 'cold_chrome' ? 'cold_chrome (Chrome just restarted)' : status;
   if (entry && (entry.fresh || entry.stale)) {
     const base = cacheResultPayload(entry, entry.fresh ? 'cached' : 'stale');
     return {
       ...base,
       status: entry.fresh ? 'cached' : 'stale',
       waitMs,
-      note: `skyscanner ${status}; serving ${entry.fresh ? 'cached' : 'stale'} offers`,
+      note: `skyscanner ${reasonLabel}; serving ${entry.fresh ? 'cached' : 'stale'} offers`,
       governor: snapshot(),
     };
   }
@@ -385,7 +412,7 @@ function deferPayload(decision, entry) {
     cacheHit: false,
     waitMs,
     lastUpdatedAt: entry?.fetchedAt,
-    note: `skyscanner ${status}; next navigation in ~${Math.ceil(waitMs / 1000)}s`,
+    note: `skyscanner ${reasonLabel}; next navigation in ~${Math.ceil(waitMs / 1000)}s`,
     durationMs: 0,
     governor: snapshot(),
   };

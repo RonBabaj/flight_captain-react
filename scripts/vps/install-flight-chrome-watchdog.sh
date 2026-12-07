@@ -19,7 +19,7 @@ fi
 
 install -m 0755 "$SRC" "$DEST"
 mkdir -p "$STATE_DIR"
-chown deploy:deploy "$STATE_DIR" 2>/dev/null || true
+chown rollout:rollout "$STATE_DIR" 2>/dev/null || true
 touch /var/log/flight-chrome-watchdog.log
 chmod 0644 /var/log/flight-chrome-watchdog.log
 
@@ -52,8 +52,14 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now flyfix-flight-chrome-watchdog.service
-systemctl restart flyfix-flight-chrome-watchdog.service
+systemctl enable flyfix-flight-chrome-watchdog.service
+# Prefer try-restart when already running so rollout does not bounce the daemon
+# into a false "CDP down → restart Chrome" heal mid-pipeline.
+if systemctl is-active --quiet flyfix-flight-chrome-watchdog.service; then
+  systemctl try-restart flyfix-flight-chrome-watchdog.service
+else
+  systemctl start flyfix-flight-chrome-watchdog.service
+fi
 
 echo "OK: flyfix-flight-chrome-watchdog.service enabled"
 echo "  systemctl status flyfix-flight-chrome-watchdog.service"

@@ -224,11 +224,13 @@ async function scrapeAll(req, config) {
     hasCdp(config) && (unique.includes('skyscanner') || unique.includes('kiwi'))
       ? kiwiBeforeSky(unique)
       : unique;
-  // Cold Chrome after watchdog restart is PX-risky — keep Kiwi first, but do NOT
-  // preemptively mark Skyscanner blocked (that skipped/poisoned real scrapes).
+  // Cold Chrome after watchdog/rollout restart is PX-risky. Keep Kiwi first; Sky live
+  // nav is gated by skyGovernor canNavigateNow(cold_chrome) so we do not re-arm PX.
   if (hasCdp(config) && chromeRecentlyRestarted() && unique.includes('skyscanner')) {
     orderedSites = kiwiBeforeSky(unique);
-    console.log('[flight-scraper] Chrome recently restarted — scrape kiwi before skyscanner');
+    console.log(
+      '[flight-scraper] Chrome recently restarted — kiwi first; Sky deferred (cold_chrome gate)',
+    );
   }
   const pxCooldown =
     hasCdp(config) && unique.includes('skyscanner') && unique.includes('kiwi') && isSkyscannerBlocked();
