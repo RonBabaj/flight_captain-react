@@ -5,6 +5,7 @@ const config = require('./config');
 const { scrapeAll } = require('./scrape');
 const { resolvePartners } = require('./sites/resolvePartners');
 const { startWarmLoop, warmStatus } = require('./warm');
+const { startSkyHomeKeepaliveLoop } = require('./browser/skyHomeKeepalive');
 const { beginSearch, endSearch } = require('./searchBusy');
 const { snapshot: skyGovernorSnapshot } = require('./browser/skyGovernor');
 
@@ -167,5 +168,10 @@ app.listen(config.port, () => {
   // Warm is opt-in — idle CDP navigation burns CPU/proxy; enable with SCRAPER_WARM_ON_START=1.
   if (process.env.SCRAPER_WARM_ON_START === '1') {
     startWarmLoop(config);
+  }
+  // FB-like slow Sky home keepalive (default 45m). Independent of Kiwi warm; disable with
+  // SCRAPER_SKY_HOME_KEEPALIVE_MS=0. Restores the bare home tab scrapes navigate away.
+  if (config.cdpUrls?.length || config.cdpUrl) {
+    startSkyHomeKeepaliveLoop(config);
   }
 });
