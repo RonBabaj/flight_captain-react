@@ -1,0 +1,15 @@
+# Fly-Fix graphify project config (AST-first knowledge graph).
+# After code changes: graphify update .
+# Full rebuild: graphify update . --force
+
+query_budget=3500
+query_depth=3
+demote_docs=false
+query_demote_docs=false
+
+# Map project-specific extensions onto extractors graphify already knows.
+language.mdc=markdown
+language.conf=.txt
+language.tsv=.txt
+language.xml=.html
+language.htaccess=.txt
