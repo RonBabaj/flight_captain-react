@@ -719,11 +719,29 @@ async function scrapeSkyscanner(req, config) {
             const postRestartRewarmMs = coldChromeWindowMs() + rewarmAfter;
             const forcePostRestartRewarm =
               Number.isFinite(sinceRestartMs) && sinceRestartMs < postRestartRewarmMs;
+            const {
+              softTouchHome,
+              homeTouchedSinceChromeRestart,
+            } = require('../browser/skyHomeKeepalive');
+            const homeTouched = homeTouchedSinceChromeRestart();
+            // After cold Chrome, keepalive should soft-touch home during the cold
+            // window. If block memory was stale (file deleted, not zeroed), keepalive
+            // skipped and the first deep-link PX'd (sess_dnfmpkd869ba). Refuse once
+            // so the next tick can soft-touch; after a touch, rewarm + deep-link.
+            if (forcePostRestartRewarm && !homeTouched) {
+              emptyReason = 'refused_untouched_home';
+              console.log(
+                `[flight-scraper] sky refuse deep-link until keepalive soft-touches post-restart home sinceRestartMs=${Math.round(sinceRestartMs)}`,
+              );
+              endedOnWall = false;
+              return [];
+            }
             if (idleMs >= rewarmAfter || parked || forcePostRestartRewarm) {
               console.log(
-                `[flight-scraper] sky idle rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter} parked=${parked ? 1 : 0} sinceRestartMs=${Math.round(sinceRestartMs)} forceRestart=${forcePostRestartRewarm ? 1 : 0}`,
+                `[flight-scraper] sky idle rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter} parked=${parked ? 1 : 0} sinceRestartMs=${Math.round(sinceRestartMs)} forceRestart=${forcePostRestartRewarm ? 1 : 0} homeTouched=${homeTouched ? 1 : 0}`,
               );
               try {
+                await softTouchHome(page);
                 await page.mouse.move(420 + Math.random() * 200, 280 + Math.random() * 120);
                 await page.evaluate(() => window.scrollBy(0, 180 + Math.floor(Math.random() * 220)));
               } catch {
@@ -731,7 +749,7 @@ async function scrapeSkyscanner(req, config) {
               }
               await humanSkyPause(page);
               await new Promise((r) =>
-                setTimeout(r, forcePostRestartRewarm ? 5000 + Math.floor(Math.random() * 3000) : 2500 + Math.floor(Math.random() * 2000)),
+                setTimeout(r, forcePostRestartRewarm ? 8000 + Math.floor(Math.random() * 4000) : 2500 + Math.floor(Math.random() * 2000)),
               );
             }
             console.log(

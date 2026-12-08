@@ -167,6 +167,49 @@ function decideHomeKeepalive(
   return { action: 'open_home_tab', reason: 'home_missing' };
 }
 
+function skyHomeTouchedPath() {
+  return (
+    process.env.SCRAPER_SKY_HOME_TOUCHED_AT ||
+    process.env.FLIGHT_SKY_HOME_TOUCHED_AT ||
+    '/var/lib/flight-scraper/sky-home-touched-at'
+  );
+}
+
+function noteSkyHomeTouched(at = Date.now()) {
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const file = skyHomeTouchedPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${at}\n`, 'utf8');
+  } catch {
+    /* ignore */
+  }
+}
+
+function loadSkyHomeTouchedAt() {
+  try {
+    const raw = require('fs').readFileSync(skyHomeTouchedPath(), 'utf8').trim();
+    const ts = Number(raw) || Date.parse(raw) || 0;
+    return Number.isFinite(ts) && ts > 0 ? ts : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** True when keepalive/soft-touch ran after the latest chrome-restarted-at stamp. */
+function homeTouchedSinceChromeRestart() {
+  try {
+    const { chromeRestartedAtMs } = require('./cdpHeal');
+    const restarted = chromeRestartedAtMs();
+    if (!restarted) return true;
+    const touched = loadSkyHomeTouchedAt();
+    return touched >= restarted;
+  } catch {
+    return true;
+  }
+}
+
 async function softTouchHome(page) {
   if (!page) return;
   try {
@@ -174,6 +217,7 @@ async function softTouchHome(page) {
     await page.mouse.move(380 + Math.random() * 220, 240 + Math.random() * 160);
     await page.evaluate(() => window.scrollBy(0, 120 + Math.floor(Math.random() * 180)));
     await new Promise((r) => setTimeout(r, 400 + Math.floor(Math.random() * 600)));
+    noteSkyHomeTouched();
   } catch {
     /* ignore */
   }
@@ -481,6 +525,9 @@ module.exports = {
   findSkyHomePage,
   decideHomeKeepalive,
   softTouchHome,
+  noteSkyHomeTouched,
+  loadSkyHomeTouchedAt,
+  homeTouchedSinceChromeRestart,
   ensureSkyHomeTab,
   ensureSkyHomeAfterScrape,
   runSkyHomeKeepaliveOnce,
