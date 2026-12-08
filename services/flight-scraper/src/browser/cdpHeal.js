@@ -92,6 +92,26 @@ function chromeColdRemainingMs(now = Date.now(), withinMs = coldChromeWindowMs()
   return Math.max(0, ts + withinMs - now);
 }
 
+/**
+ * Full CDP-goto quarantine after Chrome process restart: cold window + idle-rewarm.
+ * Soft-touch is OK; Playwright goto (deep-link or home reload) re-arms PX.
+ * Sticky profile/cookies survive recycle — stamp still means process restart.
+ */
+function postRestartQuarantineMs() {
+  const rewarm = Math.min(
+    Math.max(Number(process.env.SCRAPER_SKY_IDLE_REWARM_MS || 2_700_000) || 2_700_000, 600_000),
+    6 * 3600_000,
+  );
+  return coldChromeWindowMs() + rewarm;
+}
+
+/** Ms until post-restart quarantine ends (0 when clear). */
+function chromePostRestartRemainingMs(now = Date.now()) {
+  const ts = chromeRestartedAtMs();
+  if (!ts) return 0;
+  return Math.max(0, ts + postRestartQuarantineMs() - now);
+}
+
 module.exports = {
   requestCdpHeal,
   setSearchBusyFlag,
@@ -102,4 +122,6 @@ module.exports = {
   coldChromeWindowMs,
   chromeRestartedAtMs,
   chromeColdRemainingMs,
+  postRestartQuarantineMs,
+  chromePostRestartRemainingMs,
 };

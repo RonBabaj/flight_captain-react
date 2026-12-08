@@ -1,0 +1,47 @@
+# Noise / generated — keep real source out of these patterns.
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+frontend/dist/
+frontend/.expo/
+qa/.venv/
+**/.venv/
+graphify-out/cache/
+graphify-out/[0-9][0-9][0-9][0-9]-*/
+
+# Lockfiles and generated reports (not architecture)
+package-lock.json
+**/package-lock.json
+skills-lock.json
+qa/reports/
+
+# Binary / OS / IDE junk
+.DS_Store
+**/.DS_Store
+*.ico
+*.exe
+backend/flightcaptainweb
+.idea/
+.vscode/
+.gitattributes
+.gitignore
+.graphifyignore
+.graphifyrc
+**/.htaccess
+frontend/public/sitemap.xml
+
+# Secrets-adjacent examples (env values live off-graph)
+**/.env
+**/.env.*
+**/.env.example
+
+# Image assets (branding only; no structural edges)
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+frontend/public/og-image.png
+frontend/public/favicon.png
+frontend/public/favicon.svg

@@ -1,7 +1,16 @@
-# Deploy to Ubuntu VPS via SSH whenever code is pushed to main.
-# Requires GitHub Actions secrets: VPS_HOST, VPS_USER, VPS_SSH_KEY.
+# pragma: allowlist secret
+# Ship to the Ubuntu VPS when main advances.
+#
+# Inbound SSH from GitHub-hosted runners to this VPS often hits dial-tcp :22
+# connect timeouts (path drops before sshd). fail2ban/ufw/sshd are fine; Cursor
+# and manual SSH work. Shipping is therefore pull-based on the VPS
+# (scripts/vps/pull-main.sh via flyfix-pull-main.timer). This workflow waits
+# until /health reports gitSha == github.sha.
+#
+# Optional SSH remains as a best-effort fast path when the path is open.
+# Requires secrets: VPS_HOST, VPS_USER, VPS_SSH_KEY (SSH optional).
 
-name: Deploy to VPS
+name: Ship to VPS
 
 on:
   push:
@@ -9,20 +18,19 @@ on:
       - main
   workflow_dispatch:
 
-# Rapid merges to main used to run deploys in parallel → .git/index.lock on the VPS and half-started compose.
 concurrency:
-  group: deploy-vps-main
+  group: ship-vps-main
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  ship:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Deploy over SSH
+      - name: Best-effort SSH ship (optional)
         id: ssh1
         continue-on-error: true
         uses: appleboy/ssh-action@v1.2.0
@@ -30,222 +38,37 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          timeout: 300s
-          # npm build + docker compose regularly exceeds 15m when layers are cold
+          timeout: 60s
           command_timeout: 40m
           script: |
             set -euo pipefail
             cd /opt/apps/flight_captain-react
-            rm -f .git/index.lock
-            git fetch origin main
-            git checkout -f main
-            git reset --hard origin/main
-            cd frontend
-            npm ci || { rm -rf node_modules && npm ci; }
-            EXPO_PUBLIC_API_BASE_URL=https://api.fly-fix.com npm run build
-            cd ..
-            if [[ -x scripts/vps/ensure-flight-chrome.sh ]]; then
-              if [[ "${FLIGHT_CHROME_SKIP_IF_UP:-1}" == "1" ]] && curl -sf --max-time 2 http://127.0.0.1:9223/json/version >/dev/null; then
-                echo "flight Chrome CDP already up — keeping signed-in session"
-              else
-                sudo scripts/vps/ensure-flight-chrome.sh
-              fi
+            if [[ -x scripts/vps/install-pull-main-timer.sh ]]; then
+              sudo scripts/vps/install-pull-main-timer.sh || true
             fi
-            if [[ -x scripts/vps/install-flight-chrome-watchdog.sh ]]; then
-              sudo scripts/vps/install-flight-chrome-watchdog.sh || true
-            fi
-            # Use BuildKit cache; --no-cache routinely hits SSH command_timeout on this VPS
-            docker compose build
-            docker compose up -d --remove-orphans
-            sleep 3
-            if ! docker ps --format '{{.Names}}' | grep -qx flight-scraper \
-              || ! docker ps --format '{{.Names}}' | grep -qx flyfix-frontend; then
-              docker compose down
-              docker compose up -d --force-recreate --remove-orphans
-            fi
-            docker compose ps -a
-            if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
-              docker exec flight-scraper node scripts/warm-flight-chrome.js || true
-            fi
-            if [[ -f infra/nginx-proxy-manager/docker-compose.yml ]]; then
-              sudo mkdir -p /opt/stacks/nginx-proxy-manager
-              sudo cp infra/nginx-proxy-manager/docker-compose.yml /opt/stacks/nginx-proxy-manager/
-            fi
-            if [[ -x scripts/vps/ensure-edge-proxy.sh ]]; then
-              sudo scripts/vps/ensure-edge-proxy.sh
-            elif [[ -x /usr/local/bin/ensure-edge-proxy.sh ]]; then
-              sudo /usr/local/bin/ensure-edge-proxy.sh
+            if [[ -x scripts/vps/pull-main.sh ]]; then
+              sudo scripts/vps/pull-main.sh
+            else
+              echo "pull-main script missing — waiting for timer/manual"
+              exit 1
             fi
 
-      - name: Wait before SSH retry
-        if: steps.ssh1.outcome == 'failure'
-        run: sleep 60
-
-      - name: Deploy over SSH (retry)
-        id: ssh2
-        if: steps.ssh1.outcome == 'failure'
-        continue-on-error: true
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          timeout: 300s
-          command_timeout: 40m
-          script: |
-            set -euo pipefail
-            cd /opt/apps/flight_captain-react
-            rm -f .git/index.lock
-            git fetch origin main
-            git checkout -f main
-            git reset --hard origin/main
-            cd frontend
-            npm ci || { rm -rf node_modules && npm ci; }
-            EXPO_PUBLIC_API_BASE_URL=https://api.fly-fix.com npm run build
-            cd ..
-            if [[ -x scripts/vps/ensure-flight-chrome.sh ]]; then
-              if [[ "${FLIGHT_CHROME_SKIP_IF_UP:-1}" == "1" ]] && curl -sf --max-time 2 http://127.0.0.1:9223/json/version >/dev/null; then
-                echo "flight Chrome CDP already up — keeping signed-in session"
-              else
-                sudo scripts/vps/ensure-flight-chrome.sh
-              fi
+      - name: Wait for VPS pull (health gitSha)
+        env:
+          EXPECT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          echo "Expecting gitSha=$EXPECT_SHA"
+          for i in $(seq 1 90); do
+            body="$(curl -sf --max-time 15 https://api.fly-fix.com/health || true)"
+            got="$(printf '%s' "$body" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("gitSha") or "").strip())' 2>/dev/null || true)"
+            echo "[$i/90] health gitSha=${got:-<none>}"
+            short="$${EXPECT_SHA:0:12}"
+            if [[ -n "$got" ]] && { [[ "$got" == "$EXPECT_SHA" ]] || [[ "$EXPECT_SHA" == "$got"* ]] || [[ "$got" == "$short"* ]]; }; then
+              echo "VPS ship confirmed"
+              exit 0
             fi
-            if [[ -x scripts/vps/install-flight-chrome-watchdog.sh ]]; then
-              sudo scripts/vps/install-flight-chrome-watchdog.sh || true
-            fi
-            docker compose build
-            docker compose up -d --remove-orphans
-            sleep 3
-            if ! docker ps --format '{{.Names}}' | grep -qx flight-scraper \
-              || ! docker ps --format '{{.Names}}' | grep -qx flyfix-frontend; then
-              docker compose down
-              docker compose up -d --force-recreate --remove-orphans
-            fi
-            docker compose ps -a
-            if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
-              docker exec flight-scraper node scripts/warm-flight-chrome.js || true
-            fi
-            if [[ -f infra/nginx-proxy-manager/docker-compose.yml ]]; then
-              sudo mkdir -p /opt/stacks/nginx-proxy-manager
-              sudo cp infra/nginx-proxy-manager/docker-compose.yml /opt/stacks/nginx-proxy-manager/
-            fi
-            if [[ -x scripts/vps/ensure-edge-proxy.sh ]]; then
-              sudo scripts/vps/ensure-edge-proxy.sh
-            elif [[ -x /usr/local/bin/ensure-edge-proxy.sh ]]; then
-              sudo /usr/local/bin/ensure-edge-proxy.sh
-            fi
-
-      - name: Wait before second SSH retry
-        if: steps.ssh1.outcome == 'failure' && steps.ssh2.outcome == 'failure'
-        run: sleep 120
-
-      - name: Deploy over SSH (second retry)
-        id: ssh3
-        if: steps.ssh1.outcome == 'failure' && steps.ssh2.outcome == 'failure'
-        continue-on-error: true
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          timeout: 300s
-          command_timeout: 40m
-          script: |
-            set -euo pipefail
-            cd /opt/apps/flight_captain-react
-            rm -f .git/index.lock
-            git fetch origin main
-            git checkout -f main
-            git reset --hard origin/main
-            cd frontend
-            npm ci || { rm -rf node_modules && npm ci; }
-            EXPO_PUBLIC_API_BASE_URL=https://api.fly-fix.com npm run build
-            cd ..
-            if [[ -x scripts/vps/ensure-flight-chrome.sh ]]; then
-              if [[ "${FLIGHT_CHROME_SKIP_IF_UP:-1}" == "1" ]] && curl -sf --max-time 2 http://127.0.0.1:9223/json/version >/dev/null; then
-                echo "flight Chrome CDP already up — keeping signed-in session"
-              else
-                sudo scripts/vps/ensure-flight-chrome.sh
-              fi
-            fi
-            if [[ -x scripts/vps/install-flight-chrome-watchdog.sh ]]; then
-              sudo scripts/vps/install-flight-chrome-watchdog.sh || true
-            fi
-            docker compose build
-            docker compose up -d --remove-orphans
-            sleep 3
-            if ! docker ps --format '{{.Names}}' | grep -qx flight-scraper \
-              || ! docker ps --format '{{.Names}}' | grep -qx flyfix-frontend; then
-              docker compose down
-              docker compose up -d --force-recreate --remove-orphans
-            fi
-            docker compose ps -a
-            if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
-              docker exec flight-scraper node scripts/warm-flight-chrome.js || true
-            fi
-            if [[ -f infra/nginx-proxy-manager/docker-compose.yml ]]; then
-              sudo mkdir -p /opt/stacks/nginx-proxy-manager
-              sudo cp infra/nginx-proxy-manager/docker-compose.yml /opt/stacks/nginx-proxy-manager/
-            fi
-            if [[ -x scripts/vps/ensure-edge-proxy.sh ]]; then
-              sudo scripts/vps/ensure-edge-proxy.sh
-            elif [[ -x /usr/local/bin/ensure-edge-proxy.sh ]]; then
-              sudo /usr/local/bin/ensure-edge-proxy.sh
-            fi
-
-      - name: Wait before third SSH retry
-        if: steps.ssh1.outcome == 'failure' && steps.ssh2.outcome == 'failure' && steps.ssh3.outcome == 'failure'
-        run: sleep 180
-
-      - name: Deploy over SSH (third retry)
-        id: ssh4
-        if: steps.ssh1.outcome == 'failure' && steps.ssh2.outcome == 'failure' && steps.ssh3.outcome == 'failure'
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          timeout: 300s
-          command_timeout: 40m
-          script: |
-            set -euo pipefail
-            cd /opt/apps/flight_captain-react
-            rm -f .git/index.lock
-            git fetch origin main
-            git checkout -f main
-            git reset --hard origin/main
-            cd frontend
-            npm ci || { rm -rf node_modules && npm ci; }
-            EXPO_PUBLIC_API_BASE_URL=https://api.fly-fix.com npm run build
-            cd ..
-            if [[ -x scripts/vps/ensure-flight-chrome.sh ]]; then
-              if [[ "${FLIGHT_CHROME_SKIP_IF_UP:-1}" == "1" ]] && curl -sf --max-time 2 http://127.0.0.1:9223/json/version >/dev/null; then
-                echo "flight Chrome CDP already up — keeping signed-in session"
-              else
-                sudo scripts/vps/ensure-flight-chrome.sh
-              fi
-            fi
-            if [[ -x scripts/vps/install-flight-chrome-watchdog.sh ]]; then
-              sudo scripts/vps/install-flight-chrome-watchdog.sh || true
-            fi
-            docker compose build
-            docker compose up -d --remove-orphans
-            sleep 3
-            if ! docker ps --format '{{.Names}}' | grep -qx flight-scraper \
-              || ! docker ps --format '{{.Names}}' | grep -qx flyfix-frontend; then
-              docker compose down
-              docker compose up -d --force-recreate --remove-orphans
-            fi
-            docker compose ps -a
-            if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
-              docker exec flight-scraper node scripts/warm-flight-chrome.js || true
-            fi
-            if [[ -f infra/nginx-proxy-manager/docker-compose.yml ]]; then
-              sudo mkdir -p /opt/stacks/nginx-proxy-manager
-              sudo cp infra/nginx-proxy-manager/docker-compose.yml /opt/stacks/nginx-proxy-manager/
-            fi
-            if [[ -x scripts/vps/ensure-edge-proxy.sh ]]; then
-              sudo scripts/vps/ensure-edge-proxy.sh
-            elif [[ -x /usr/local/bin/ensure-edge-proxy.sh ]]; then
-              sudo /usr/local/bin/ensure-edge-proxy.sh
-            fi
+            sleep 20
+          done
+          echo "Timed out waiting for VPS pull. Ensure flyfix-pull-main.timer is installed on the VPS."
+          exit 1

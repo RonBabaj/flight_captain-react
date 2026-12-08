@@ -3162,6 +3162,12 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 	if ver == "" {
 		ver = "dev"
 	}
+	gitSha := strings.TrimSpace(os.Getenv("GIT_SHA"))
+	if gitSha == "" {
+		if raw, err := os.ReadFile("/var/lib/flight-scraper/git-sha"); err == nil {
+			gitSha = strings.TrimSpace(string(raw))
+		}
+	}
 	services := map[string]any{
 		"googleFlights2": gf2,
 		"multisite":      multisite,
@@ -3170,12 +3176,16 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 	for k, v := range multisiteDetail {
 		services["multisite_"+k] = v
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"status":    "ok",
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
 		"version":   ver,
 		"services":  services,
-	})
+	}
+	if gitSha != "" {
+		payload["gitSha"] = gitSha
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 // allowedCORSOrigins are origins allowed for CORS (production + dev).

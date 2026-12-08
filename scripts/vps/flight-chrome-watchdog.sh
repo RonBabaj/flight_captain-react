@@ -137,16 +137,15 @@ kill_flight_chrome() {
 mark_chrome_restarted() {
   mkdir -p "$(dirname "$RESTARTED_AT")" 2>/dev/null || true
   date -Is >"$RESTARTED_AT" 2>/dev/null || true
-  # Sky goto on a freshly restarted Chrome re-arms PerimeterX. Extend governor quiet
-  # for the cold window so scrapes serve cache/quiet instead of navigating into captcha.
-  local quiet_file="${STATE_DIR}/sky-quiet-until"
+  # Stamp chrome-restarted-at only. skyGovernor cold_chrome defers dated deep-links.
+  # Do not write sky-quiet-until — quiet skips keepalive soft-touch/park and leaves
+  # blank tabs when cold ends (sess_dnfkilbcbszm). Quiet = wall/post-clear/exhaust.
+  # Clear sky-last-nav so first post-cold deep-link rewarms (stale <45m idle skipped
+  # rewarm and hit PX — sess_dnflx0c5ad78). Clear touched/reloaded so cold soft-touch
+  # + post-cold reload_home are required again (sess_dnfmpkd869ba / sess_dnfn7gj2kydh).
+  rm -f "$(dirname "$RESTARTED_AT")/sky-last-nav" "$(dirname "$RESTARTED_AT")/sky-home-touched-at" "$(dirname "$RESTARTED_AT")/sky-home-reloaded-at" 2>/dev/null || true
   local cold_ms="${FLIGHT_CHROME_COLD_MS:-900000}"
-  local until_ms
-  until_ms="$(python3 -c "import time; print(int(time.time()*1000)+int('${cold_ms}'))" 2>/dev/null || true)"
-  if [[ -n "$until_ms" ]]; then
-    printf '%s\n' "$until_ms" >"$quiet_file" 2>/dev/null || true
-    log "sky quiet extended after Chrome restart until_ms=${until_ms} cold_ms=${cold_ms}"
-  fi
+  log "chrome-restarted-at stamped cold_ms=${cold_ms} (no quiet — keepalive may warm home; cleared sky-last-nav+touched+reloaded)"
 }
 
 run_ensure() {

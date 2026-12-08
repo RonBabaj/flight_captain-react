@@ -148,23 +148,39 @@ sudo chown "$USER_RUN:$USER_RUN" /var/log/flight-chrome.log 2>/dev/null || true
 mapfile -t CHROME_PROXY_EXTRA < <(chrome_proxy_args || true)
 
 # Fresh Chrome process starts on about:blank — Sky deep-links from a wiped tab re-arm PX.
-# Always stamp chrome-restarted-at (+ quiet) so skyGovernor cold_chrome defers nav.
+# Stamp chrome-restarted-at only. skyGovernor cold_chrome defers dated deep-links.
+# Do NOT write sky-quiet-until here: quiet skips keepalive soft-touch/park, so the
+# cold window would end with blank tabs and the first search park→deep-link into PX.
+# Quiet is reserved for wall / post-clear / exhaust anti-rearm (#313).
 mark_flight_chrome_restarted() {
   local state_dir="${FLIGHT_SCRAPER_STATE_DIR:-/var/lib/flight-scraper}"
   local restarted_at="${FLIGHT_CHROME_RESTARTED_AT:-${state_dir}/chrome-restarted-at}"
-  local quiet_file="${state_dir}/sky-quiet-until"
   local cold_ms="${FLIGHT_CHROME_COLD_MS:-900000}"
   mkdir -p "$state_dir" 2>/dev/null || true
   date -Is >"$restarted_at" 2>/dev/null || true
-  local until_ms
-  until_ms="$(python3 -c "import time; print(int(time.time()*1000)+int('${cold_ms}'))" 2>/dev/null || true)"
-  if [[ -n "$until_ms" ]]; then
-    printf '%s\n' "$until_ms" >"$quiet_file" 2>/dev/null || true
-    log "sky quiet after Chrome start until_ms=${until_ms} cold_ms=${cold_ms}"
-  fi
+  # Drop stale sky-last-nav so post-cold deep-link treats session as long-idle and
+  # rewarms (pre-restart timestamps under 45m skipped rewarm → PX on first goto).
+  # Drop sky-home-touched-at / sky-home-reloaded-at so cold soft-touch + post-cold
+  # reload_home must run again before deep-link (sess_dnfn7gj2kydh).
+  rm -f "${state_dir}/sky-last-nav" "${state_dir}/sky-home-touched-at" "${state_dir}/sky-home-reloaded-at" 2>/dev/null || true
+  log "chrome-restarted-at stamped cold_ms=${cold_ms} (no quiet — keepalive may warm home; cleared sky-last-nav+touched+reloaded)"
 }
 
-log "Starting Google Chrome on DISPLAY=${DISPLAY} port=${PORT} profile=${PROFILE}"
+# Boot on bare Skyscanner home via normal Chrome navigation — not about:blank.
+# Playwright CDP goto(home) ~20–90s after a cold restart re-armed PerimeterX
+# (captcha-v2 after #316 allowDuringCold park). Native startup URL keeps cookies
+# warm without an automated goto during the cold window.
+#
+# Drop session restore files only (keep Cookies / Login Data). Sticky profile
+# otherwise reopens captcha-v2 tabs from the last crash/kill and skips the boot URL.
+if [[ -d "${PROFILE}/Default" ]]; then
+  rm -f "${PROFILE}/Default/Current Session" "${PROFILE}/Default/Current Tabs" \
+    "${PROFILE}/Default/Last Session" "${PROFILE}/Default/Last Tabs" 2>/dev/null || true
+  rm -rf "${PROFILE}/Default/Sessions" 2>/dev/null || true
+  log "cleared Chrome session restore tabs (cookies kept)"
+fi
+SKY_BOOT_URL="${FLIGHT_CHROME_BOOT_URL:-https://www.skyscanner.fr/}"
+log "Starting Google Chrome on DISPLAY=${DISPLAY} port=${PORT} profile=${PROFILE} boot=${SKY_BOOT_URL}"
 sudo -u "$USER_RUN" env DISPLAY="$DISPLAY" nohup google-chrome-stable \
   --remote-debugging-port="${PORT}" \
   --remote-debugging-address=127.0.0.1 \
@@ -178,7 +194,7 @@ sudo -u "$USER_RUN" env DISPLAY="$DISPLAY" nohup google-chrome-stable \
   --disable-blink-features=AutomationControlled \
   --window-size=1400,900 \
   "${CHROME_PROXY_EXTRA[@]}" \
-  about:blank \
+  "${SKY_BOOT_URL}" \
   >>"/var/log/flight-chrome.log" 2>&1 &
 
 for _ in $(seq 1 30); do

@@ -630,7 +630,11 @@ async function scrapeSkyscanner(req, config) {
             skyUrlIsColdDeepLinkSource,
             isHealthySkyResultsUrl,
           } = require('../browser/session');
-          const { chromeColdRemainingMs, chromeRecentlyRestarted } = require('../browser/cdpHeal');
+          const {
+            chromeColdRemainingMs,
+            chromeRecentlyRestarted,
+            chromeRestartedAtMs,
+          } = require('../browser/cdpHeal');
           const { loadLastSkyNavAt } = require('../browser/skyPace');
           const { isSkyscannerBlocked } = require('../warm');
           // While sky-block-until is active (4h after PX), deep-links re-arm walls
@@ -643,6 +647,20 @@ async function scrapeSkyscanner(req, config) {
             );
             endedOnWall = false;
             return [];
+          }
+          // Defense in depth: governor should already defer as cold_chrome during
+          // post-restart quarantine. If we still reach here, refuse without PX risk.
+          {
+            const { chromePostRestartRemainingMs, postRestartQuarantineMs } = require('../browser/cdpHeal');
+            const waitMs = chromePostRestartRemainingMs();
+            if (waitMs > 0) {
+              emptyReason = 'refused_post_restart_quarantine';
+              console.log(
+                `[flight-scraper] sky refuse CDP goto during post-restart quarantine waitMs=${waitMs} windowMs=${postRestartQuarantineMs()}`,
+              );
+              endedOnWall = false;
+              return [];
+            }
           }
           // Governor already decided we may navigate (or governor off). Safety net:
           // one acquire covers park→home + deep-link (avoid double pace gate).
@@ -660,6 +678,7 @@ async function scrapeSkyscanner(req, config) {
           // sess_dnetv50sr2ly). sess_dnfa4frd07rn had only stale MAD/ATH tabs after
           // ~12h idle, opened blank, refused, and lied with "empty or unmatched json".
           let parked = false;
+          let parkedFromBlank = false;
           if (isHealthySkyResultsUrl(earlyUrl)) {
             if (!(await parkToHome('mismatched_listing'))) {
               recordSkyNavigation();
@@ -674,6 +693,7 @@ async function scrapeSkyscanner(req, config) {
               return [];
             }
             parked = true;
+            parkedFromBlank = true;
           }
           if (skyUrlIsColdDeepLinkSource(earlyUrl) || parked) {
             const coldMs = chromeColdRemainingMs();
@@ -685,19 +705,38 @@ async function scrapeSkyscanner(req, config) {
               endedOnWall = false;
               return [];
             }
+            // Same-scrape park from about:blank then deep-link re-arms PX
+            // (sess_dnfkilbcbszm after Chrome restart). Leave the freshly parked
+            // home for keepalive soft-touch; next search deep-links from warm home.
+            if (parkedFromBlank) {
+              emptyReason = 'refused_fresh_park';
+              console.log(
+                `[flight-scraper] sky refuse deep-link after same-scrape park from blank — leave home for keepalive dwell url=${String(earlyUrl).slice(0, 80)}`,
+              );
+              endedOnWall = false;
+              return [];
+            }
             // Long idle (hours) then first deep-link re-arms PX every time in prod.
             // Soft-rewarm the home tab before goto (scroll + longer human pause).
+            // Also force rewarm after Chrome restart: sky-last-nav can still be <45m
+            // from a pre-restart goto, so the idle threshold alone skips rewarm and
+            // the first post-cold deep-link hits PX (sess_dnflx0c5ad78 / TLV-PRG).
             const lastNav = loadLastSkyNavAt();
             const idleMs = lastNav ? Date.now() - lastNav : Number.POSITIVE_INFINITY;
             const rewarmAfter = Math.min(
               Math.max(Number(process.env.SCRAPER_SKY_IDLE_REWARM_MS || 2_700_000) || 2_700_000, 600_000),
               6 * 3600_000,
             );
+            const restartedAt = chromeRestartedAtMs();
+            const sinceRestartMs = restartedAt ? Date.now() - restartedAt : Number.POSITIVE_INFINITY;
+            const { softTouchHome, homeTouchedSinceChromeRestart } = require('../browser/skyHomeKeepalive');
+            const homeTouched = homeTouchedSinceChromeRestart();
             if (idleMs >= rewarmAfter || parked) {
               console.log(
-                `[flight-scraper] sky idle rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter} parked=${parked ? 1 : 0}`,
+                `[flight-scraper] sky idle rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter} parked=${parked ? 1 : 0} sinceRestartMs=${Math.round(sinceRestartMs)} homeTouched=${homeTouched ? 1 : 0}`,
               );
               try {
+                await softTouchHome(page);
                 await page.mouse.move(420 + Math.random() * 200, 280 + Math.random() * 120);
                 await page.evaluate(() => window.scrollBy(0, 180 + Math.floor(Math.random() * 220)));
               } catch {

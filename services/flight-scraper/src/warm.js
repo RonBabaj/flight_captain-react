@@ -72,7 +72,10 @@ function loadSkyBlockUntil() {
     // refused_sky_block_until after the wall was cleared on disk.
     if (Number.isFinite(ts)) skyscannerBlockedUntil = Math.max(0, ts);
   } catch {
-    /* missing in local/dev */
+    // Missing file = cleared (ops delete happens). Leaving stale memory blocked
+    // keepalive soft-touch for the whole cold window, then first deep-link PX'd
+    // with never-touched home (sess_dnfmpkd869ba after #319).
+    skyscannerBlockedUntil = 0;
   }
 }
 
