@@ -26,6 +26,10 @@ function formatSkyGovernorStatus(site: ProviderSiteStat): string | null {
     if (last) return `${status}: ${n} offers, last updated ${last}`;
     return `${status}: ${n} offers`;
   }
+  if (status === 'cold_chrome') {
+    if (waitSec > 0) return `warming up — next update ~${waitSec}s`;
+    return 'warming up after Chrome restart';
+  }
   if (status === 'paced' || status === 'queued' || status === 'quiet') {
     if (last && (site.results ?? 0) > 0) {
       return `updating (${status}), last updated ${last}`;
@@ -43,6 +47,11 @@ function formatProviderError(raw: string): string {
   const lower = s.toLowerCase();
   if (lower.includes('perimeterx') || lower.includes('captcha')) {
     return 'blocked by bot protection';
+  }
+  if (/\bcold_chrome\b/.test(lower)) {
+    const wait = lower.match(/~(\d+)s/);
+    if (wait) return `warming up — next update ~${wait[1]}s`;
+    return 'warming up after Chrome restart';
   }
   if (/\b(paced|queued|quiet)\b/.test(lower)) {
     const wait = lower.match(/~(\d+)s/);
@@ -75,6 +84,7 @@ function isSkyGovernorInformational(site: ProviderSiteStat): boolean {
     status === 'paced' ||
     status === 'queued' ||
     status === 'quiet' ||
+    status === 'cold_chrome' ||
     status === 'cached' ||
     status === 'stale'
   );
