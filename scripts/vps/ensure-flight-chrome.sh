@@ -158,7 +158,10 @@ mark_flight_chrome_restarted() {
   local cold_ms="${FLIGHT_CHROME_COLD_MS:-900000}"
   mkdir -p "$state_dir" 2>/dev/null || true
   date -Is >"$restarted_at" 2>/dev/null || true
-  log "chrome-restarted-at stamped cold_ms=${cold_ms} (no quiet — keepalive may warm home)"
+  # Drop stale sky-last-nav so post-cold deep-link treats session as long-idle and
+  # rewarms (pre-restart timestamps under 45m skipped rewarm → PX on first goto).
+  rm -f "${state_dir}/sky-last-nav" 2>/dev/null || true
+  log "chrome-restarted-at stamped cold_ms=${cold_ms} (no quiet — keepalive may warm home; cleared sky-last-nav)"
 }
 
 # Boot on bare Skyscanner home via normal Chrome navigation — not about:blank.

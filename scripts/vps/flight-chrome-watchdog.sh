@@ -140,8 +140,11 @@ mark_chrome_restarted() {
   # Stamp chrome-restarted-at only. skyGovernor cold_chrome defers dated deep-links.
   # Do not write sky-quiet-until — quiet skips keepalive soft-touch/park and leaves
   # blank tabs when cold ends (sess_dnfkilbcbszm). Quiet = wall/post-clear/exhaust.
+  # Clear sky-last-nav so first post-cold deep-link rewarms (stale <45m idle skipped
+  # rewarm and hit PX — sess_dnflx0c5ad78).
+  rm -f "$(dirname "$RESTARTED_AT")/sky-last-nav" 2>/dev/null || true
   local cold_ms="${FLIGHT_CHROME_COLD_MS:-900000}"
-  log "chrome-restarted-at stamped cold_ms=${cold_ms} (no quiet — keepalive may warm home)"
+  log "chrome-restarted-at stamped cold_ms=${cold_ms} (no quiet — keepalive may warm home; cleared sky-last-nav)"
 }
 
 run_ensure() {
