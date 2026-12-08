@@ -63,3 +63,19 @@ test('keepalive interval defaults on and can disable', () => {
     else process.env.SCRAPER_SKY_HOME_KEEPALIVE_MS = prev;
   }
 });
+
+test('keepalive cold interval is faster than default warm cadence', () => {
+  const { keepaliveColdIntervalMs } = require('./skyHomeKeepalive');
+  const prev = process.env.SCRAPER_SKY_HOME_KEEPALIVE_COLD_MS;
+  try {
+    delete process.env.SCRAPER_SKY_HOME_KEEPALIVE_COLD_MS;
+    const cold = keepaliveColdIntervalMs();
+    assert.ok(cold >= 15_000 && cold <= 600_000);
+    assert.ok(cold < keepaliveIntervalMs() || keepaliveIntervalMs() === 0);
+    process.env.SCRAPER_SKY_HOME_KEEPALIVE_COLD_MS = '45000';
+    assert.equal(keepaliveColdIntervalMs(), 45_000);
+  } finally {
+    if (prev === undefined) delete process.env.SCRAPER_SKY_HOME_KEEPALIVE_COLD_MS;
+    else process.env.SCRAPER_SKY_HOME_KEEPALIVE_COLD_MS = prev;
+  }
+});

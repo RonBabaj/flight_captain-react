@@ -67,6 +67,8 @@ any --(Chrome restart)--> cold_chrome window
 quiet|paced|queued|cold_chrome --(defer)--> serve governor cache if fresh/stale, else sky:0 status
 ```
 
+Chrome restart stamps **`chrome-restarted-at` only** (not `sky-quiet-until`). Quiet would skip keepalive soft-touch/park and leave blank tabs when cold ends. During cold, keepalive ticks every ~90s and may park blank→home (`allowDuringCold`); dated deep-links stay refused. Same-scrape park-from-blank then deep-link is refused (`refused_fresh_park`) so the next search deep-links from a dwell-warmed home.
+
 ## What still breaks after long idle (honest)
 
 - Home tab consumed into listings over hours if keepalive fails / is disabled.

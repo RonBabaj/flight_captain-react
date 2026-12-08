@@ -148,20 +148,17 @@ sudo chown "$USER_RUN:$USER_RUN" /var/log/flight-chrome.log 2>/dev/null || true
 mapfile -t CHROME_PROXY_EXTRA < <(chrome_proxy_args || true)
 
 # Fresh Chrome process starts on about:blank — Sky deep-links from a wiped tab re-arm PX.
-# Always stamp chrome-restarted-at (+ quiet) so skyGovernor cold_chrome defers nav.
+# Stamp chrome-restarted-at only. skyGovernor cold_chrome defers dated deep-links.
+# Do NOT write sky-quiet-until here: quiet skips keepalive soft-touch/park, so the
+# cold window would end with blank tabs and the first search park→deep-link into PX.
+# Quiet is reserved for wall / post-clear / exhaust anti-rearm (#313).
 mark_flight_chrome_restarted() {
   local state_dir="${FLIGHT_SCRAPER_STATE_DIR:-/var/lib/flight-scraper}"
   local restarted_at="${FLIGHT_CHROME_RESTARTED_AT:-${state_dir}/chrome-restarted-at}"
-  local quiet_file="${state_dir}/sky-quiet-until"
   local cold_ms="${FLIGHT_CHROME_COLD_MS:-900000}"
   mkdir -p "$state_dir" 2>/dev/null || true
   date -Is >"$restarted_at" 2>/dev/null || true
-  local until_ms
-  until_ms="$(python3 -c "import time; print(int(time.time()*1000)+int('${cold_ms}'))" 2>/dev/null || true)"
-  if [[ -n "$until_ms" ]]; then
-    printf '%s\n' "$until_ms" >"$quiet_file" 2>/dev/null || true
-    log "sky quiet after Chrome start until_ms=${until_ms} cold_ms=${cold_ms}"
-  fi
+  log "chrome-restarted-at stamped cold_ms=${cold_ms} (no quiet — keepalive may warm home)"
 }
 
 log "Starting Google Chrome on DISPLAY=${DISPLAY} port=${PORT} profile=${PROFILE}"
