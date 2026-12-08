@@ -14,6 +14,15 @@ test('decideHomeKeepalive: soft-touch when bare home present', () => {
   assert.equal(d.reason, 'home_present');
 });
 
+test('decideHomeKeepalive: reload home when idle exceeds threshold', () => {
+  const d = decideHomeKeepalive(['https://www.skyscanner.fr/'], {
+    idleMs: 12 * 3600_000,
+    reloadAfterMs: 2_700_000,
+  });
+  assert.equal(d.action, 'reload_home');
+  assert.equal(d.reason, 'home_present_idle');
+});
+
 test('decideHomeKeepalive: park blank when home missing (sess_dnfa4frd07rn shape)', () => {
   const d = decideHomeKeepalive([
     'https://www.skyscanner.fr/transport/vols/tlv/mad/261226/270102/',

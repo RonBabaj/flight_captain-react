@@ -108,13 +108,23 @@ function contextHasSkyCaptcha(context) {
 }
 
 /** Pure decision helper for soak/unit tests. */
-function decideHomeKeepalive(tabs, { blocked = false, quiet = false, busy = false } = {}) {
+function decideHomeKeepalive(
+  tabs,
+  { blocked = false, quiet = false, busy = false, idleMs = 0, reloadAfterMs = 2_700_000 } = {},
+) {
   const list = (tabs || []).map((u) => String(u || ''));
   if (busy) return { action: 'skip', reason: 'search_busy' };
   if (quiet) return { action: 'skip', reason: 'quiet' };
   if (blocked) return { action: 'skip', reason: 'sky_block' };
   if (list.some((u) => urlIsCaptcha(u))) return { action: 'skip', reason: 'captcha' };
-  if (list.some((u) => urlIsSkyHome(u))) return { action: 'soft_touch', reason: 'home_present' };
+  if (list.some((u) => urlIsSkyHome(u))) {
+    // After long idle, scroll soft-touch is not enough — reload bare home (governor-gated)
+    // to refresh cookies/session before the next user deep-link.
+    if (idleMs >= reloadAfterMs) {
+      return { action: 'reload_home', reason: 'home_present_idle' };
+    }
+    return { action: 'soft_touch', reason: 'home_present' };
+  }
   if (list.some((u) => !u || /^about:blank$/i.test(u))) {
     return { action: 'park_blank_to_home', reason: 'home_missing_blank' };
   }
@@ -314,13 +324,27 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
           tabs.push('');
         }
       }
+      let idleMs = Number.POSITIVE_INFINITY;
+      try {
+        const { loadLastSkyNavAt } = require('./skyPace');
+        const lastNav = loadLastSkyNavAt();
+        idleMs = lastNav ? Date.now() - lastNav : Number.POSITIVE_INFINITY;
+      } catch {
+        /* optional */
+      }
+      const reloadAfter = Math.min(
+        Math.max(Number(process.env.SCRAPER_SKY_IDLE_REWARM_MS || 2_700_000) || 2_700_000, 600_000),
+        6 * 3600_000,
+      );
       const plan = decideHomeKeepalive(tabs, {
         blocked: isSkyscannerBlockedSafe(),
         quiet: decision && !decision.ok && decision.reason === 'quiet',
         busy: false,
+        idleMs,
+        reloadAfterMs: reloadAfter,
       });
       console.log(
-        `[flight-scraper] sky home keepalive plan=${plan.action} reason=${plan.reason} tabs=${tabs.length}`,
+        `[flight-scraper] sky home keepalive plan=${plan.action} reason=${plan.reason} tabs=${tabs.length} idleMs=${Math.round(idleMs)}`,
       );
       if (plan.action === 'skip') return { ok: false, reason: plan.reason };
 
@@ -329,6 +353,35 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
         await softTouchHome(home);
         console.log('[flight-scraper] sky home keepalive soft-touch ok');
         return { ok: true, reason: 'soft_touch' };
+      }
+
+      if (plan.action === 'reload_home') {
+        const home = findSkyHomePage(context);
+        let acquireSkyNav;
+        let recordSkyNavigation;
+        try {
+          ({ acquireSkyNav, recordSkyNavigation } = require('./skyGovernor'));
+        } catch {
+          return { ok: false, reason: 'governor_unavailable' };
+        }
+        const nav = await acquireSkyNav('sky-home-reload');
+        if (!nav.allowed) {
+          await softTouchHome(home);
+          return { ok: false, reason: `gated_reload_${nav.reason || 'deny'}` };
+        }
+        try {
+          await home.goto(skyHomeUrl(), { waitUntil: 'domcontentloaded', timeout: 25_000 });
+          recordSkyNavigation();
+        } catch {
+          try {
+            recordSkyNavigation();
+          } catch {
+            /* ignore */
+          }
+        }
+        await softTouchHome(home);
+        console.log('[flight-scraper] sky home keepalive reload ok');
+        return { ok: true, reason: 'reload_home' };
       }
 
       const ensured = await ensureSkyHomeTab(context, {
