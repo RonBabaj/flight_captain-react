@@ -166,6 +166,49 @@ class TestPxX11HoldReplay(unittest.TestCase):
         os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_S", None)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_CAP", None)
 
+    def test_post_restart_reserve_bypasses_ceiling(self):
+        now = 1_700_000_000.0
+        os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "0"
+        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_S"] = "1800"
+        os.environ["SCRAPER_PX_X11_REPLAY_WINDOW_CAP"] = "3"
+        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_S"] = "86400"
+        os.environ["SCRAPER_PX_X11_REPLAY_CEILING_CAP"] = "9"
+        os.environ["SCRAPER_PX_X11_REPLAY_WALL_ATTEMPTS"] = "3"
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_DAILY_CAP", None)
+        attempts = [now - 2000 - 3600 * i for i in range(9)]
+        with tempfile.TemporaryDirectory() as td:
+            stamp = Path(td) / "chrome-restarted-at"
+            # Restart just before now — reserve should open.
+            stamp.write_text(
+                datetime.fromtimestamp(now - 30, tz=timezone.utc).isoformat(),
+                encoding="utf-8",
+            )
+            os.environ["SCRAPER_CHROME_RESTARTED_AT"] = str(stamp)
+            ok, reason = self.m.gate_cooldown_and_caps(
+                {"attempts": attempts, "walls": {}}, "post-restart-wall", now=now
+            )
+            self.assertTrue(ok, reason)
+            self.assertIn("post_restart_reserve", reason)
+            # After wall budget of attempts since restart, reserve is spent.
+            since = [now - 10, now - 5, now - 1]
+            ok2, reason2 = self.m.gate_cooldown_and_caps(
+                {"attempts": attempts + since, "walls": {}},
+                "post-restart-wall",
+                now=now,
+            )
+            self.assertFalse(ok2)
+            self.assertTrue(
+                "ceiling_cap" in reason2 or "window_cap" in reason2,
+                reason2,
+            )
+            os.environ.pop("SCRAPER_CHROME_RESTARTED_AT", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_COOLDOWN_S", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_S", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_WINDOW_CAP", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_S", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_CEILING_CAP", None)
+        os.environ.pop("SCRAPER_PX_X11_REPLAY_WALL_ATTEMPTS", None)
+
     def test_migrate_legacy_daily_and_oneshot_walls(self):
         now = 1_700_000_000.0  # fixed epoch
         today = self.m.datetime.fromtimestamp(now, tz=self.m.timezone.utc).strftime("%Y-%m-%d")

@@ -18,7 +18,10 @@ HEAL_REQUEST="${FLIGHT_CDP_HEAL_REQUEST:-${STATE_DIR}/cdp-heal-request}"
 BUSY_FLAG="${FLIGHT_SEARCH_BUSY_FLAG:-${STATE_DIR}/search-busy}"
 INTERVAL="${FLIGHT_CHROME_WATCHDOG_INTERVAL:-30}"
 HEAL_COOLDOWN_S="${FLIGHT_CHROME_WATCHDOG_HEAL_COOLDOWN_S:-120}"
-RECYCLE_EVERY_S="${FLIGHT_CHROME_WATCHDOG_RECYCLE_S:-86400}"
+# Default 0: never recycle on a schedule. Sticky profile must stay warm; only
+# real CDP/WS health failures restart Chrome. Set FLIGHT_CHROME_WATCHDOG_RECYCLE_S>0
+# only for explicit ops experiments (forces a cold session + PX risk).
+RECYCLE_EVERY_S="${FLIGHT_CHROME_WATCHDOG_RECYCLE_S:-0}"
 LOG="${FLIGHT_CHROME_WATCHDOG_LOG:-/var/log/flight-chrome-watchdog.log}"
 USER_RUN="${FLIGHT_CHROME_USER:-fbmonitor}"
 RESTARTED_AT="${FLIGHT_CHROME_RESTARTED_AT:-${STATE_DIR}/chrome-restarted-at}"
@@ -274,7 +277,9 @@ check_once() {
     return 0
   fi
 
+  # Scheduled recycle disabled by default (RECYCLE_EVERY_S=0). Health-only restarts.
   if recycle_due && ! search_busy; then
+    log "scheduled recycle due every_s=${RECYCLE_EVERY_S} — restarting (ops override)"
     restart_chrome "recycle" 1 || true
   fi
 }

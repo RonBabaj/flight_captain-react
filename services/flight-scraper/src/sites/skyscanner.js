@@ -1106,6 +1106,22 @@ async function scrapeSkyscanner(req, config) {
 
     if (offers.length) return { offers, error: undefined };
     if (endedOnWall) {
+      // Post-restart wall while X11 Hold recovery is on: warming UX, not bot-protection.
+      // Soft-touch+goto still PX's after process restart; Hold clears without CDP goto.
+      try {
+        const holdOn = String(process.env.SCRAPER_PX_X11_REPLAY || '').trim() === '1';
+        const { chromeRestartedAtMs, chromePostRestartRemainingMs } = require('../browser/cdpHeal');
+        const recovering =
+          holdOn && (chromePostRestartRemainingMs() > 0 || chromeRestartedAtMs() > 0);
+        if (recovering) {
+          return {
+            offers: [],
+            error: 'skyscanner cold_chrome (warming — Hold recovering after Chrome restart)',
+          };
+        }
+      } catch {
+        /* fall through to blocked */
+      }
       return { offers: [], error: 'skyscanner blocked (perimeterx captcha)' };
     }
     if (endedOnCalendar) {

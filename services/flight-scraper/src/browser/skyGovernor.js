@@ -322,9 +322,9 @@ function canNavigateNow(now = Date.now()) {
   if (quietMs > 0) {
     return { ok: false, reason: 'quiet', waitMs: quietMs };
   }
-  // Cold Chrome / post-restart quarantine: Sky CDP goto re-arms PerimeterX.
+  // Cold Chrome / brief post-restart settle: Sky CDP goto re-arms PerimeterX.
   // Defer with cold_chrome status (warming UX + cached offers) — not an error.
-  // chromePostRestartRemainingMs covers cold+rewarm from the restart stamp.
+  // Recovery is X11 Hold (no CDP goto); chromePostRestartRemainingMs is a short settle.
   try {
     const { chromeColdRemainingMs, chromePostRestartRemainingMs } = require('./cdpHeal');
     const waitMs = Math.max(chromeColdRemainingMs(now), chromePostRestartRemainingMs(now));

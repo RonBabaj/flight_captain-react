@@ -45,11 +45,11 @@ function formatProviderError(raw: string): string {
   let s = raw.trim();
   if (!s) return '';
   const lower = s.toLowerCase();
-  if (lower.includes('perimeterx') || lower.includes('captcha')) {
-    return 'blocked by bot protection';
-  }
+  // Hold / cold_chrome recovery must win over captcha wording — never show
+  // "bot protection" while Sky is warming after a Chrome restart.
   if (
     /\bcold_chrome\b/.test(lower) ||
+    lower.includes('hold recovering') ||
     lower.includes('refused_post_restart_quarantine') ||
     lower.includes('post_restart') ||
     lower.includes('refused_untouched_home') ||
@@ -60,6 +60,9 @@ function formatProviderError(raw: string): string {
     const wait = lower.match(/~(\d+)s/);
     if (wait) return `warming up — next update ~${wait[1]}s`;
     return 'warming up after Chrome restart';
+  }
+  if (lower.includes('perimeterx') || lower.includes('captcha')) {
+    return 'blocked by bot protection';
   }
   if (/\b(paced|queued|quiet)\b/.test(lower)) {
     const wait = lower.match(/~(\d+)s/);
