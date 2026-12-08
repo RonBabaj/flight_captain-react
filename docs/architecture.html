@@ -312,6 +312,7 @@
         <li>Express service on <code>:3099</code>: <code>/v1/search</code>, <code>/v1/resolve-partners</code>, <code>/v1/sky-governor</code>.</li>
         <li>CDP to Flight Chrome via gateway <code>:9224</code> (host <code>:9223</code>). Facebook uses gateway <code>:9223</code>.</li>
         <li>Sticky tabs, Kiwi-before-Sky serial CDP, governor, home keepalive, cdpHeal/search-busy files under <code>/var/lib/flight-scraper</code>.</li>
+        <li><strong>Post-restart quarantine (#316–#326):</strong> after Chrome process recycle, stamp <code>chrome-restarted-at</code>; CDP gotos deferred for cold (~15m) + idle-rewarm (~45m). Keepalive soft-touches home only (no CDP goto). UI status <code>cold_chrome</code> = warming. No refresh enqueue on cold/quiet defer. Native Sky home boot; clear session-restore junk tabs.</li>
       </ul>
     </section>
 

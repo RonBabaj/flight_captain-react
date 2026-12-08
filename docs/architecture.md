@@ -158,9 +158,23 @@ Service: `services/flight-scraper` (Express on **3099**).
 - Playwright attaches over CDP to **Flight Chrome** (`SCRAPER_CDP_URLS` → host gateway **:9224**).
 - Host Chrome listens **127.0.0.1:9223**; gateway **:9223** is apartment-monitor Facebook — scrapers must not use it.
 - Tabs: sticky reuse (`SCRAPER_SKY_FRESH_TAB=0`); Kiwi-before-Sky serial CDP; `cdpLock` serializes connect.
-- Keepalive: `skyHomeKeepalive.js` parks bare home after scrapes / idle.
-- Governor: budget 3 nav / 10m, pace 120s, post-clear quiet 5m, defer without sleeping on CDP.
+- Keepalive: `skyHomeKeepalive.js` parks bare home after scrapes / idle; during post-restart quarantine it may **soft-touch** an existing home but must **not** CDP-`goto` Sky (`cold_chrome_no_goto`).
+- Governor: budget 3 nav / 10m, pace 120s, post-clear quiet 5m, defer without sleeping on CDP; **does not enqueue refresh** on `cold_chrome` / `quiet` defer (avoids burning the first post-quarantine deep-link into PX).
 - Heal: files under `/var/lib/flight-scraper` (`cdp-heal-request`, `search-busy`, `chrome-restarted-at`); cold window default 15m.
+
+### Post-restart Sky quarantine & keepalive (#316–#326)
+
+After a Flight Chrome **process** recycle (watchdog/heal), sticky cookies survive but CDP gotos are PX-hot:
+
+| Piece | Behavior |
+|-------|----------|
+| Stamp | `chrome-restarted-at` only (not `sky-quiet-until`) |
+| Quarantine length | cold window (**15m**, `SCRAPER_CHROME_COLD_MS`) + idle-rewarm (**~45m**, `SCRAPER_SKY_IDLE_REWARM_MS`) via `postRestartQuarantineMs` / `chromePostRestartRemainingMs` |
+| Nav gate | `canNavigateNow` returns `cold_chrome` with full remaining `waitMs` — UI shows **warming**, not blocked |
+| Keepalive in cold | soft-touch home only; never Playwright park/reload/goto (`cold_chrome_no_goto`) |
+| Boot | Chrome starts on bare Skyscanner home (native startup URL), not `about:blank`; session-restore junk tabs cleared on start |
+| Deep-link rules | dated gotos refused until quarantine ends; same-scrape park-from-blank then deep-link refused (`refused_fresh_park`); post-cold home reload required before first deep-link |
+| Block clear | Hold PASS / live offers sync `sky-block-until` to `0` in-memory so Node sees clear without restart |
 
 ### Sky session state (summary)
 
@@ -208,7 +222,7 @@ GitHub Actions secrets (names): `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`.
 
 Concurrency group serializes rollouts (`cancel-in-progress: false`). Up to 4 SSH retries with backoff.
 
-**Important:** merging to `main` triggers a live VPS rollout (container rebuild). Do not merge docs-only PRs while an idle soak or sticky Sky session must stay undisturbed.
+**Note:** merging to `main` triggers a live VPS compose rebuild. Host Flight Chrome is skip-if-up / not wiped by routine rollouts; post-restart Sky quarantine still applies if Chrome does recycle. Optional host `scripts/vps/pull-main.sh` timer can sync `main` without GitHub Actions SSH (#317).
 
 ---
 
@@ -291,12 +305,12 @@ stateDiagram-v2
   walled --> quiet_exhaust: attempts exhausted
   quiet_postclear --> warm_home: quiet elapsed + block cleared
   quiet_exhaust --> walled: block may remain
-  [*] --> cold_chrome: Chrome restart stamp
-  cold_chrome --> warm_home: cold window elapsed
+  [*] --> cold_chrome: Chrome restart stamp (quarantine = cold + rewarm)
+  cold_chrome --> warm_home: quarantine elapsed + home touch
 
   note right of warm_home
     Nav denied while quiet / cold_chrome / paced / budget
-    → serve governor cache or sky:0 status
+    → serve governor cache or sky:0 status (no refresh enqueue on cold/quiet)
   end note
 ```
 
@@ -308,6 +322,7 @@ stateDiagram-v2
 |------------|-----|
 | [README § Architecture](../README.md#architecture) | High-level diagram + summary |
 | [architecture.html](./architecture.html) | Offline HTML with diagrams |
+| [architecture-map.md](./architecture-map.md) | Graphify cross-lang path cites |
 | [sky-session-state.md](../services/flight-scraper/docs/sky-session-state.md) | Sky tab + governor ownership |
 | [STICKY_FLIGHT_CHROME.md](../scripts/vps/STICKY_FLIGHT_CHROME.md) | Flight Chrome vs FB parity |
 | [flight-scraper README](../services/flight-scraper/README.md) | Scraper ops |
