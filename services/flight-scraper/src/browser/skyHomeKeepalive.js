@@ -61,6 +61,23 @@ function keepaliveIntervalMs() {
   return Math.max(0, Math.min(3 * 3_600_000, n));
 }
 
+/**
+ * During cold Chrome the default 45m cadence never fires before cold ends (15m).
+ * Tick faster so blank→home park + soft-touch can warm before deep-links resume.
+ */
+function keepaliveColdIntervalMs() {
+  const n = envNum('SCRAPER_SKY_HOME_KEEPALIVE_COLD_MS', 90_000);
+  return Math.max(15_000, Math.min(600_000, n));
+}
+
+function chromeColdRemainingMsSafe() {
+  try {
+    return require('./cdpHeal').chromeColdRemainingMs();
+  } catch {
+    return 0;
+  }
+}
+
 function skyHomeUrl() {
   const host = String(process.env.SCRAPER_SKYSCANNER_HOST || 'www.skyscanner.fr').trim();
   return `https://${host.replace(/\/+$/, '')}/`;
@@ -182,12 +199,20 @@ async function ensureSkyHomeTab(context, opts = {}) {
   }
 
   // After-scrape restore may bypass the gate: search already paid a nav token and
-  // we only park blank→home (never a dated deep-link). Periodic keepalive never bypasses.
+  // we only park blank→home (never a dated deep-link). Periodic keepalive never
+  // bypasses quiet/pace/budget, but cold_chrome exists so home can warm — allow
+  // park/open-home during cold only (dated deep-links stay refused).
   const bypassNavGate = !!opts.bypassNavGate;
+  const allowDuringCold = !!opts.allowDuringCold;
   if (!bypassNavGate) {
     const nav = await acquireSkyNav(label);
     if (!nav.allowed) {
-      return { ok: false, created: false, reason: `gated_${nav.reason || 'deny'}`, page: null };
+      if (!(allowDuringCold && nav.reason === 'cold_chrome')) {
+        return { ok: false, created: false, reason: `gated_${nav.reason || 'deny'}`, page: null };
+      }
+      console.log(
+        `[flight-scraper] sky home ensure allowing park during cold_chrome label=${label}`,
+      );
     }
   }
 
@@ -297,6 +322,8 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
   try {
     const { canNavigateNow } = require('./skyGovernor');
     decision = canNavigateNow();
+    // Quiet = anti-rearm after wall/clear — skip entirely.
+    // cold_chrome must NOT skip: the cold window exists so we can park/soft-touch home.
     if (!decision.ok && decision.reason === 'quiet') {
       return { ok: false, reason: 'quiet' };
     }
@@ -344,7 +371,7 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
         reloadAfterMs: reloadAfter,
       });
       console.log(
-        `[flight-scraper] sky home keepalive plan=${plan.action} reason=${plan.reason} tabs=${tabs.length} idleMs=${Math.round(idleMs)}`,
+        `[flight-scraper] sky home keepalive plan=${plan.action} reason=${plan.reason} tabs=${tabs.length} idleMs=${Math.round(idleMs)} coldMs=${chromeColdRemainingMsSafe()}`,
       );
       if (plan.action === 'skip') return { ok: false, reason: plan.reason };
 
@@ -366,6 +393,7 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
         }
         const nav = await acquireSkyNav('sky-home-reload');
         if (!nav.allowed) {
+          // Reload is a real goto — still soft-touch when cold/quiet/paced denies.
           await softTouchHome(home);
           return { ok: false, reason: `gated_reload_${nav.reason || 'deny'}` };
         }
@@ -387,6 +415,7 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
       const ensured = await ensureSkyHomeTab(context, {
         allowGoto: true,
         softTouch: true,
+        allowDuringCold: true,
         label: 'sky-home-keepalive',
       });
       console.log(
@@ -400,6 +429,7 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
 }
 
 let keepaliveTimer = null;
+let lastKeepaliveAttemptAt = 0;
 
 function startSkyHomeKeepaliveLoop(config) {
   const interval = keepaliveIntervalMs();
@@ -410,20 +440,34 @@ function startSkyHomeKeepaliveLoop(config) {
   if (keepaliveTimer) return;
 
   const run = () => {
+    lastKeepaliveAttemptAt = Date.now();
     runSkyHomeKeepaliveOnce(config).catch((err) => {
       console.warn(`[flight-scraper] sky home keepalive error: ${err.message || err}`);
     });
   };
-  // First pass after a short settle — restore home lost by the previous scrape.
+
+  // Poll often; throttle to cold cadence while chrome-restarted-at is fresh, else
+  // the normal 45m interval. Cold is 15m — a 45m timer never warms blank tabs in time.
+  const tickMs = 30_000;
+  const tick = () => {
+    const coldMs = chromeColdRemainingMsSafe();
+    const dueMs = coldMs > 0 ? keepaliveColdIntervalMs() : interval;
+    if (lastKeepaliveAttemptAt && Date.now() - lastKeepaliveAttemptAt < dueMs) return;
+    run();
+  };
+
+  // First pass after a short settle — restore home lost by the previous scrape /
+  // Chrome restart (about:blank).
   setTimeout(run, 20_000);
-  keepaliveTimer = setInterval(run, interval);
+  keepaliveTimer = setInterval(tick, tickMs);
   console.log(
-    `[flight-scraper] sky home keepalive every ${Math.round(interval / 1000)}s (soft-touch / ensure home)`,
+    `[flight-scraper] sky home keepalive every ${Math.round(interval / 1000)}s (cold every ${Math.round(keepaliveColdIntervalMs() / 1000)}s; soft-touch / ensure home)`,
   );
 }
 
 module.exports = {
   keepaliveIntervalMs,
+  keepaliveColdIntervalMs,
   skyHomeUrl,
   findSkyHomePage,
   decideHomeKeepalive,

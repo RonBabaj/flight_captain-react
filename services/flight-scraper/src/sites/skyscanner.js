@@ -660,6 +660,7 @@ async function scrapeSkyscanner(req, config) {
           // sess_dnetv50sr2ly). sess_dnfa4frd07rn had only stale MAD/ATH tabs after
           // ~12h idle, opened blank, refused, and lied with "empty or unmatched json".
           let parked = false;
+          let parkedFromBlank = false;
           if (isHealthySkyResultsUrl(earlyUrl)) {
             if (!(await parkToHome('mismatched_listing'))) {
               recordSkyNavigation();
@@ -674,6 +675,7 @@ async function scrapeSkyscanner(req, config) {
               return [];
             }
             parked = true;
+            parkedFromBlank = true;
           }
           if (skyUrlIsColdDeepLinkSource(earlyUrl) || parked) {
             const coldMs = chromeColdRemainingMs();
@@ -681,6 +683,17 @@ async function scrapeSkyscanner(req, config) {
               emptyReason = 'refused_cold_chrome';
               console.log(
                 `[flight-scraper] sky refuse cold deep-link from blank/home (coldMs=${coldMs}) url=${String(earlyUrl).slice(0, 80)}`,
+              );
+              endedOnWall = false;
+              return [];
+            }
+            // Same-scrape park from about:blank then deep-link re-arms PX
+            // (sess_dnfkilbcbszm after Chrome restart). Leave the freshly parked
+            // home for keepalive soft-touch; next search deep-links from warm home.
+            if (parkedFromBlank) {
+              emptyReason = 'refused_fresh_park';
+              console.log(
+                `[flight-scraper] sky refuse deep-link after same-scrape park from blank — leave home for keepalive dwell url=${String(earlyUrl).slice(0, 80)}`,
               );
               endedOnWall = false;
               return [];
