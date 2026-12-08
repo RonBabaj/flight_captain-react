@@ -5,7 +5,8 @@
 # connect timeouts (path drops before sshd). fail2ban/ufw/sshd are fine; Cursor
 # and manual SSH work. Shipping is therefore pull-based on the VPS
 # (scripts/vps/pull-main.sh via flyfix-pull-main.timer). This workflow waits
-# until /health reports gitSha == github.sha.
+# until /health reports a gitSha that equals github.sha OR is a descendant of
+# it (newer main already pulled — superseded ships must go green, not red).
 #
 # Optional SSH remains as a best-effort fast path when the path is open.
 # Requires secrets: VPS_HOST, VPS_USER, VPS_SSH_KEY (SSH optional).
@@ -20,7 +21,9 @@ on:
 
 concurrency:
   group: ship-vps-main
-  cancel-in-progress: false
+  # Newer main pushes cancel in-flight ship waits; descendant gitSha check
+  # still covers races where an older wait already passed the cancel window.
+  cancel-in-progress: true
 
 jobs:
   ship:
@@ -29,6 +32,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Enough history for local merge-base fallback if compare API fails.
+          fetch-depth: 0
 
       - name: Best-effort SSH ship (optional)
         id: ssh1
@@ -56,16 +62,17 @@ jobs:
       - name: Wait for VPS pull (health gitSha)
         env:
           EXPECT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          echo "Expecting gitSha=$EXPECT_SHA"
+          echo "Expecting gitSha=$EXPECT_SHA (or a descendant already live on the VPS)"
           for i in $(seq 1 90); do
             body="$(curl -sf --max-time 15 https://api.fly-fix.com/health || true)"
             got="$(printf '%s' "$body" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("gitSha") or "").strip())' 2>/dev/null || true)"
             echo "[$i/90] health gitSha=${got:-<none>}"
-            short="$${EXPECT_SHA:0:12}"
-            if [[ -n "$got" ]] && { [[ "$got" == "$EXPECT_SHA" ]] || [[ "$EXPECT_SHA" == "$got"* ]] || [[ "$got" == "$short"* ]]; }; then
-              echo "VPS ship confirmed"
+            if [[ -n "$got" ]] && python3 scripts/ci/sha_covers_expect.py "$EXPECT_SHA" "$got" "$GH_REPO"; then
+              echo "VPS ship confirmed (live covers $EXPECT_SHA)"
               exit 0
             fi
             sleep 20
