@@ -67,7 +67,7 @@ any --(Chrome restart)--> cold_chrome window
 quiet|paced|queued|cold_chrome --(defer)--> serve governor cache if fresh/stale, else sky:0 status
 ```
 
-Chrome restart stamps **`chrome-restarted-at` only** (not `sky-quiet-until`). Quiet would skip keepalive soft-touch/park and leave blank tabs when cold ends. During cold, keepalive ticks every ~90s and may park blank→home (`allowDuringCold`); dated deep-links stay refused. Same-scrape park-from-blank then deep-link is refused (`refused_fresh_park`) so the next search deep-links from a dwell-warmed home.
+Chrome restart stamps **`chrome-restarted-at` only** (not `sky-quiet-until`). Chrome boots on bare Skyscanner home via native startup URL (not `about:blank`). During cold, keepalive may soft-touch an existing home but **never** CDP-goto Sky (`cold_chrome_no_goto`) — Playwright park right after restart hit captcha-v2. Dated deep-links stay refused until cold ends. Same-scrape park-from-blank then deep-link is refused (`refused_fresh_park`).
 
 ## What still breaks after long idle (honest)
 

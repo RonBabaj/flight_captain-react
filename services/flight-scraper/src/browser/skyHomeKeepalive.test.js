@@ -33,6 +33,19 @@ test('decideHomeKeepalive: park blank when home missing (sess_dnfa4frd07rn shape
   assert.equal(d.reason, 'home_missing_blank');
 });
 
+test('decideHomeKeepalive: cold skips CDP park/open; soft-touch only when home present', () => {
+  const blank = decideHomeKeepalive(['about:blank'], { cold: true });
+  assert.equal(blank.action, 'skip');
+  assert.equal(blank.reason, 'cold_chrome_no_goto');
+  const home = decideHomeKeepalive(['https://www.skyscanner.fr/'], {
+    cold: true,
+    idleMs: 12 * 3600_000,
+    reloadAfterMs: 2_700_000,
+  });
+  assert.equal(home.action, 'soft_touch');
+  assert.equal(home.reason, 'home_present_cold');
+});
+
 test('decideHomeKeepalive: open home when only listings', () => {
   const d = decideHomeKeepalive([
     'https://www.skyscanner.fr/transport/vols/tlv/mad/261219/261226/',

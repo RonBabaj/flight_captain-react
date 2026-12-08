@@ -127,7 +127,14 @@ function contextHasSkyCaptcha(context) {
 /** Pure decision helper for soak/unit tests. */
 function decideHomeKeepalive(
   tabs,
-  { blocked = false, quiet = false, busy = false, idleMs = 0, reloadAfterMs = 2_700_000 } = {},
+  {
+    blocked = false,
+    quiet = false,
+    busy = false,
+    cold = false,
+    idleMs = 0,
+    reloadAfterMs = 2_700_000,
+  } = {},
 ) {
   const list = (tabs || []).map((u) => String(u || ''));
   if (busy) return { action: 'skip', reason: 'search_busy' };
@@ -135,12 +142,21 @@ function decideHomeKeepalive(
   if (blocked) return { action: 'skip', reason: 'sky_block' };
   if (list.some((u) => urlIsCaptcha(u))) return { action: 'skip', reason: 'captcha' };
   if (list.some((u) => urlIsSkyHome(u))) {
+    // During cold Chrome: soft-touch only — never reload (CDP goto re-arms PX).
+    if (cold) {
+      return { action: 'soft_touch', reason: 'home_present_cold' };
+    }
     // After long idle, scroll soft-touch is not enough — reload bare home (governor-gated)
     // to refresh cookies/session before the next user deep-link.
     if (idleMs >= reloadAfterMs) {
       return { action: 'reload_home', reason: 'home_present_idle' };
     }
     return { action: 'soft_touch', reason: 'home_present' };
+  }
+  // Cold window: never CDP-goto Sky (park/open). Chrome should boot on home natively;
+  // Playwright goto(home) right after restart hit captcha-v2 (~100s, post-#316).
+  if (cold) {
+    return { action: 'skip', reason: 'cold_chrome_no_goto' };
   }
   if (list.some((u) => !u || /^about:blank$/i.test(u))) {
     return { action: 'park_blank_to_home', reason: 'home_missing_blank' };
@@ -200,19 +216,12 @@ async function ensureSkyHomeTab(context, opts = {}) {
 
   // After-scrape restore may bypass the gate: search already paid a nav token and
   // we only park blank→home (never a dated deep-link). Periodic keepalive never
-  // bypasses quiet/pace/budget, but cold_chrome exists so home can warm — allow
-  // park/open-home during cold only (dated deep-links stay refused).
+  // bypasses quiet/pace/budget/cold — CDP goto during cold re-armed PX.
   const bypassNavGate = !!opts.bypassNavGate;
-  const allowDuringCold = !!opts.allowDuringCold;
   if (!bypassNavGate) {
     const nav = await acquireSkyNav(label);
     if (!nav.allowed) {
-      if (!(allowDuringCold && nav.reason === 'cold_chrome')) {
-        return { ok: false, created: false, reason: `gated_${nav.reason || 'deny'}`, page: null };
-      }
-      console.log(
-        `[flight-scraper] sky home ensure allowing park during cold_chrome label=${label}`,
-      );
+      return { ok: false, created: false, reason: `gated_${nav.reason || 'deny'}`, page: null };
     }
   }
 
@@ -323,7 +332,6 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
     const { canNavigateNow } = require('./skyGovernor');
     decision = canNavigateNow();
     // Quiet = anti-rearm after wall/clear — skip entirely.
-    // cold_chrome must NOT skip: the cold window exists so we can park/soft-touch home.
     if (!decision.ok && decision.reason === 'quiet') {
       return { ok: false, reason: 'quiet' };
     }
@@ -363,15 +371,17 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
         Math.max(Number(process.env.SCRAPER_SKY_IDLE_REWARM_MS || 2_700_000) || 2_700_000, 600_000),
         6 * 3600_000,
       );
+      const coldMs = chromeColdRemainingMsSafe();
       const plan = decideHomeKeepalive(tabs, {
         blocked: isSkyscannerBlockedSafe(),
         quiet: decision && !decision.ok && decision.reason === 'quiet',
         busy: false,
+        cold: coldMs > 0,
         idleMs,
         reloadAfterMs: reloadAfter,
       });
       console.log(
-        `[flight-scraper] sky home keepalive plan=${plan.action} reason=${plan.reason} tabs=${tabs.length} idleMs=${Math.round(idleMs)} coldMs=${chromeColdRemainingMsSafe()}`,
+        `[flight-scraper] sky home keepalive plan=${plan.action} reason=${plan.reason} tabs=${tabs.length} idleMs=${Math.round(idleMs)} coldMs=${coldMs}`,
       );
       if (plan.action === 'skip') return { ok: false, reason: plan.reason };
 
@@ -415,7 +425,6 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
       const ensured = await ensureSkyHomeTab(context, {
         allowGoto: true,
         softTouch: true,
-        allowDuringCold: true,
         label: 'sky-home-keepalive',
       });
       console.log(
