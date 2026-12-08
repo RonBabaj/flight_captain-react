@@ -46,14 +46,17 @@ test('decideHomeKeepalive: cold skips CDP park/open; soft-touch only when home p
   assert.equal(home.reason, 'home_present_cold');
 });
 
-test('decideHomeKeepalive: post-cold reload before deep-link (sess_dnfn7gj2kydh)', () => {
-  const d = decideHomeKeepalive(['https://www.skyscanner.fr/'], {
-    needsPostColdReload: true,
-    idleMs: 0,
+test('decideHomeKeepalive: post-restart quarantine soft-touch only (no CDP goto)', () => {
+  const home = decideHomeKeepalive(['https://www.skyscanner.fr/'], {
+    noGotoPostRestart: true,
+    idleMs: 12 * 3600_000,
     reloadAfterMs: 2_700_000,
   });
-  assert.equal(d.action, 'reload_home');
-  assert.equal(d.reason, 'home_present_post_cold');
+  assert.equal(home.action, 'soft_touch');
+  assert.equal(home.reason, 'home_present_post_restart');
+  const blank = decideHomeKeepalive(['about:blank'], { noGotoPostRestart: true });
+  assert.equal(blank.action, 'skip');
+  assert.equal(blank.reason, 'post_restart_no_goto');
 });
 
 test('decideHomeKeepalive: open home when only listings', () => {
