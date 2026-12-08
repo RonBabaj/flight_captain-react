@@ -539,6 +539,10 @@ async function scrapeSkyscanner(req, config) {
   return runWithRetries(config.headless, 'skyscanner', async () => {
     let endedOnWall = false;
     let endedOnCalendar = false;
+    /** Distinguishes refuse / empty / unmatched for API notes (not PX). */
+    let emptyReason = '';
+    let captureDiag = { payloads: 0, jsonOffers: 0, domRows: 0 };
+    const homeUrl = `https://${preferFr}/`;
     const offers = await withPage(
       config.headless,
       async (page) => {
@@ -568,6 +572,32 @@ async function scrapeSkyscanner(req, config) {
           noteSkyscannerBlocked();
           noteWallQuiet();
           return [];
+        }
+
+        // Park without a separate nav acquire — caller holds one acquireSkyNav for
+        // park→home then deep-link (two gotos, one governor token).
+        async function parkToHome(reason) {
+          console.log(
+            `[flight-scraper] sky park → home reason=${reason} from=${String(earlyUrl).slice(0, 100)}`,
+          );
+          try {
+            await gotoAndSettle(page, homeUrl, config, { networkIdleMs: 2500 });
+          } catch {
+            /* captcha may interrupt */
+          }
+          try {
+            earlyUrl = page.url();
+          } catch {
+            earlyUrl = homeUrl;
+          }
+          if (urlIsCaptchaHardWall(earlyUrl)) {
+            endedOnWall = true;
+            noteSkyscannerBlocked();
+            noteWallQuiet();
+            emptyReason = 'park_home_hit_captcha';
+            return false;
+          }
+          return true;
         }
 
         // Only seed US culture when scraping .com; on .fr it fights geo and can worsen PX.
@@ -603,36 +633,52 @@ async function scrapeSkyscanner(req, config) {
           const { chromeColdRemainingMs, chromeRecentlyRestarted } = require('../browser/cdpHeal');
           const { loadLastSkyNavAt } = require('../browser/skyPace');
           const { isSkyscannerBlocked } = require('../warm');
-          // Defense: never goto from a mismatched results tab (pickReusablePage should
-          // have handed us home; sess_dnetv50sr2ly ATH→LIS proved the generic loop leak).
-          if (isHealthySkyResultsUrl(earlyUrl)) {
-            console.log(
-              `[flight-scraper] sky refuse goto from mismatched listing url=${String(earlyUrl).slice(0, 100)}`,
-            );
-            endedOnWall = false;
-            return [];
-          }
           // While sky-block-until is active (4h after PX), deep-links re-arm walls
           // (sess_dneu9yamp8yj). Only matching-listing reuse is safe until Hold PASS
           // clears the block file.
           if (isSkyscannerBlocked()) {
+            emptyReason = 'refused_sky_block_until';
             console.log(
               '[flight-scraper] sky refuse deep-link while sky-block-until active — wait Hold clear',
             );
             endedOnWall = false;
             return [];
           }
-          if (skyUrlIsColdDeepLinkSource(earlyUrl)) {
-            const coldMs = chromeColdRemainingMs();
-            // Fresh about:blank deep-links always re-arm PX (sess_dnegv4obx5q4). Never goto.
-            if (!earlyUrl || /^about:blank$/i.test(earlyUrl)) {
-              console.log(
-                '[flight-scraper] sky refuse deep-link from about:blank — need home/results/captcha tab',
-              );
-              endedOnWall = false;
+          // Governor already decided we may navigate (or governor off). Safety net:
+          // one acquire covers park→home + deep-link (avoid double pace gate).
+          const nav = await acquireSkyNav('sky');
+          if (!nav.allowed) {
+            emptyReason = `refused_goto_${nav.reason || 'gated'}`;
+            console.log(
+              `[flight-scraper] sky goto denied by governor reason=${nav.reason} waitMs=${nav.waitMs}`,
+            );
+            endedOnWall = false;
+            return [];
+          }
+          // Mismatched listing or about:blank: park to home first (never deep-link
+          // search from blank — sess_dnegv4obx5q4; never cross-route from listing —
+          // sess_dnetv50sr2ly). sess_dnfa4frd07rn had only stale MAD/ATH tabs after
+          // ~12h idle, opened blank, refused, and lied with "empty or unmatched json".
+          let parked = false;
+          if (isHealthySkyResultsUrl(earlyUrl)) {
+            if (!(await parkToHome('mismatched_listing'))) {
+              recordSkyNavigation();
+              endedOnWall = endedOnWall || emptyReason === 'park_home_hit_captcha';
               return [];
             }
+            parked = true;
+          } else if (!earlyUrl || /^about:blank$/i.test(earlyUrl)) {
+            if (!(await parkToHome('about_blank'))) {
+              recordSkyNavigation();
+              endedOnWall = endedOnWall || emptyReason === 'park_home_hit_captcha';
+              return [];
+            }
+            parked = true;
+          }
+          if (skyUrlIsColdDeepLinkSource(earlyUrl) || parked) {
+            const coldMs = chromeColdRemainingMs();
             if (coldMs > 0 || chromeRecentlyRestarted()) {
+              emptyReason = 'refused_cold_chrome';
               console.log(
                 `[flight-scraper] sky refuse cold deep-link from blank/home (coldMs=${coldMs}) url=${String(earlyUrl).slice(0, 80)}`,
               );
@@ -647,9 +693,9 @@ async function scrapeSkyscanner(req, config) {
               Math.max(Number(process.env.SCRAPER_SKY_IDLE_REWARM_MS || 2_700_000) || 2_700_000, 600_000),
               6 * 3600_000,
             );
-            if (idleMs >= rewarmAfter) {
+            if (idleMs >= rewarmAfter || parked) {
               console.log(
-                `[flight-scraper] sky idle rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter}`,
+                `[flight-scraper] sky idle rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter} parked=${parked ? 1 : 0}`,
               );
               try {
                 await page.mouse.move(420 + Math.random() * 200, 280 + Math.random() * 120);
@@ -663,16 +709,6 @@ async function scrapeSkyscanner(req, config) {
             console.log(
               `[flight-scraper] sky deep-link from home tab url=${String(earlyUrl).slice(0, 80)}`,
             );
-          }
-          // Governor already decided we may navigate (or governor off). Safety net:
-          // acquireSkyNav enforces quiet/budget/pace without long CDP sleeps when gated.
-          const nav = await acquireSkyNav('sky');
-          if (!nav.allowed) {
-            console.log(
-              `[flight-scraper] sky goto denied by governor reason=${nav.reason} waitMs=${nav.waitMs}`,
-            );
-            endedOnWall = false;
-            return [];
           }
           try {
             await gotoAndSettle(page, url, config, { networkIdleMs: 3500 });
@@ -998,8 +1034,25 @@ async function scrapeSkyscanner(req, config) {
           endedOnWall = true;
           noteSkyscannerBlocked();
         }
+        const jsonOffers = extractSkyscanner(captured, req);
+        captureDiag = {
+          payloads: Array.isArray(captured) ? captured.length : 0,
+          jsonOffers: jsonOffers.length,
+          domRows: Array.isArray(domRows) ? domRows.length : 0,
+        };
+        if (!emptyReason) {
+          if (captureDiag.payloads === 0 && captureDiag.domRows === 0) {
+            emptyReason = 'empty_no_capture';
+          } else if (captureDiag.payloads > 0 && captureDiag.jsonOffers === 0) {
+            emptyReason = 'unmatched_json';
+          } else if (captureDiag.domRows === 0 && captureDiag.jsonOffers === 0) {
+            emptyReason = 'empty_results';
+          } else {
+            emptyReason = 'empty_after_wait';
+          }
+        }
         console.log(
-          `[flight-scraper] sky 0 offers after wait cards=${domRows.length} json=${extractSkyscanner(captured, req).length} hard=${finalBlock.hard} soft=${finalBlock.soft}`,
+          `[flight-scraper] sky 0 offers after wait reason=${emptyReason} cards=${captureDiag.domRows} json=${captureDiag.jsonOffers} payloads=${captureDiag.payloads} hard=${finalBlock.hard} soft=${finalBlock.soft}`,
         );
         return [];
       },
@@ -1019,9 +1072,20 @@ async function scrapeSkyscanner(req, config) {
     if (endedOnCalendar) {
       return { offers: [], error: 'skyscanner price calendar (dates stripped)' };
     }
+    if (emptyReason) {
+      return {
+        offers: [],
+        error: `skyscanner ${emptyReason}` +
+          (captureDiag.payloads || captureDiag.domRows
+            ? ` (payloads=${captureDiag.payloads} cards=${captureDiag.domRows} json=${captureDiag.jsonOffers})`
+            : ''),
+      };
+    }
     return {
       offers: [],
-      error: config.proxyUrl ? 'no skyscanner offers parsed' : 'no skyscanner offers (empty or unmatched json)',
+      error: config.proxyUrl
+        ? 'no skyscanner offers parsed'
+        : 'no skyscanner offers (empty_no_capture)',
     };
   }).then(({ offers, error }) => ({
     offers: offers || [],
