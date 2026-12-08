@@ -324,15 +324,12 @@ function canNavigateNow(now = Date.now()) {
   }
   // Cold Chrome / post-restart quarantine: Sky CDP goto re-arms PerimeterX.
   // Defer with cold_chrome status (warming UX + cached offers) — not an error.
+  // chromePostRestartRemainingMs covers cold+rewarm from the restart stamp.
   try {
     const { chromeColdRemainingMs, chromePostRestartRemainingMs } = require('./cdpHeal');
-    const coldMs = chromeColdRemainingMs(now);
-    if (coldMs > 0) {
-      return { ok: false, reason: 'cold_chrome', waitMs: coldMs };
-    }
-    const quarantineMs = chromePostRestartRemainingMs(now);
-    if (quarantineMs > 0) {
-      return { ok: false, reason: 'cold_chrome', waitMs: quarantineMs };
+    const waitMs = Math.max(chromeColdRemainingMs(now), chromePostRestartRemainingMs(now));
+    if (waitMs > 0) {
+      return { ok: false, reason: 'cold_chrome', waitMs };
     }
   } catch {
     /* cdpHeal optional in unit tests without the module path */
