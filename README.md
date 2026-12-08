@@ -13,6 +13,53 @@ Backend and frontend are decoupled; the frontend depends only on the HTTP API co
 
 ---
 
+## Architecture
+
+Deep dive: [`docs/architecture.md`](docs/architecture.md) · browsable offline HTML: [`docs/architecture.html`](docs/architecture.html) · Sky session model: [`services/flight-scraper/docs/sky-session-state.md`](services/flight-scraper/docs/sky-session-state.md).
+
+Keeping docs in sync: when the architecture changes, refresh README Architecture + `docs/architecture.md` + `docs/architecture.html` per [`.cursor/skills/architecture-map/SKILL.md`](.cursor/skills/architecture-map/SKILL.md).
+
+### High-level diagram
+
+```text
+Browser ──HTTPS──► nginx-proxy-manager
+                      ├─ fly-fix.com      → flyfix-frontend (:80)
+                      └─ api.fly-fix.com  → flyfix-api (:8080)
+                                               ├─ Google Flights2 (RapidAPI → SerpAPI fallback)
+                                               └─ flight-scraper (:3099)
+                                                      └─ CDP :9224 → Flight Chrome on Xvfb :99
+                                                         (sticky profile; Facebook Chrome shares :99)
+```
+
+### Components
+
+| Piece | Role |
+|-------|------|
+| **frontend/** | Expo RN web — search, results cards, monthly deals, explore, i18n/RTL (en/he/ru) |
+| **backend/** | Go API — sessions, deals, explore, booking resolve, auth/admin |
+| **services/flight-scraper/** | Playwright multisite (Kiwi/Skyscanner) + Sky governor / PX handling |
+| **Flight Chrome** | Headed Chrome + durable profile on host; CDP via gateway `:9224` |
+| **nginx-proxy-manager** | TLS edge for `fly-fix.com` / `api.fly-fix.com` |
+| **VPS host scripts** | `scripts/vps/*` — Chrome watchdog, stack ensure, X11 Hold replay |
+
+### Search request data flow
+
+1. UI creates `POST /api/search/sessions` → `PENDING` (async finalize).
+2. API runs enabled providers in parallel (`FLIGHT_PROVIDERS`, default compose: multisite + googleflights2).
+3. GF2 hits RapidAPI (in-process cache + rate limit); empty usable results may fall back to SerpAPI `google_flights`.
+4. Multisite calls scraper `POST /v1/search` → CDP Kiwi then Skyscanner under governor (budget/pace/quiet/cache).
+5. Client polls `GET /api/search/sessions/{id}` through `PARTIAL` → `COMPLETE` / `FAILED`, then renders `FlightResultCard`s.
+
+### Production topology
+
+- App on VPS at `/opt/apps/flight_captain-react`; `docker compose` services on external network `proxy`.
+- Rollout: push/merge to `main` → GitHub Actions workflow **Ship to VPS** (secrets: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`).
+- CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
+More: caches, PX/X11, env **names**, failure modes, sequence + state diagrams → [`docs/architecture.md`](docs/architecture.md).
+
+---
+
 ## Graphify (codebase knowledge graph)
 
 This repo includes a [Graphify](https://github.com/safishamsi/graphify) knowledge graph so Cursor agents can answer architecture questions with far fewer tokens than grepping the tree.
@@ -308,10 +355,10 @@ Legacy bookmarks (Apache/LiteSpeed, optional): **`frontend/public/.htaccess`** *
 
 ---
 
-## Production deployment (web)
+## Production rollout (web)
 
 - **SPA routing:** Docker/nginx serves the SPA using physical `index.html` route shells generated at build time by `frontend/scripts/write-spa-fallbacks.mjs`. `frontend/public/.htaccess` remains for legacy Apache/LiteSpeed hosting (optional).
-- **Deploy:** GitHub Actions deploys the Docker stack to the VPS on every push to `main` (see `.github/workflows/deploy.yml`).
+- **Rollout:** GitHub Actions rolls out the Docker stack to the VPS on every push to `main` (workflow name **Ship to VPS** under `.github/workflows/`).
 - **TLS / public URLs:** All domains (`fly-fix.com`, `api.fly-fix.com`, `rongurfinkel.com`, etc.) terminate HTTPS on the VPS via **nginx-proxy-manager** (compose in `infra/nginx-proxy-manager/`, live path `/opt/stacks/nginx-proxy-manager`). NPM renews Let’s Encrypt certs automatically **while the container is running**. Do **not** run host `nginx` on ports **80/443** — it prevents NPM from binding and every site looks “down” on HTTPS. Fly-Fix cert/SAN checklist: `scripts/npm-ssl-flyfix.md`.
 - **Edge proxy guard:** `scripts/vps/ensure-edge-proxy.sh` masks host nginx and starts NPM. Install with `sudo scripts/vps/install-edge-proxy-cron.sh` (systemd **on boot** + every **5 minutes**).
 - **Legacy URLs:** **301** redirects for `/results` and `/deals` to the new paths; see **Web routes** above.
