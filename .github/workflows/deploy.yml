@@ -61,15 +61,10 @@ jobs:
           echo "Expecting gitSha=$EXPECT_SHA"
           for i in $(seq 1 90); do
             body="$(curl -sf --max-time 15 https://api.fly-fix.com/health || true)"
-            got="$(printf '%s' "$body" | python3 -c 'import json,sys
-d={}
-try:
-  d=json.load(sys.stdin)
-except Exception:
-  pass
-print((d.get("gitSha") or "").strip())')"
+            got="$(printf '%s' "$body" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("gitSha") or "").strip())' 2>/dev/null || true)"
             echo "[$i/90] health gitSha=${got:-<none>}"
-            if [[ -n "$got" && ( "$got" == "$EXPECT_SHA" || "$EXPECT_SHA" == "$got"* || "$got" == "${EXPECT_SHA:0:12}"* ) ]]; then
+            short="$${EXPECT_SHA:0:12}"
+            if [[ -n "$got" ]] && { [[ "$got" == "$EXPECT_SHA" ]] || [[ "$EXPECT_SHA" == "$got"* ]] || [[ "$got" == "$short"* ]]; }; then
               echo "VPS ship confirmed"
               exit 0
             fi
