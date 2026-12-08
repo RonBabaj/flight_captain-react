@@ -479,6 +479,28 @@ def clear_sky_block_until(reason: str = "post-clear") -> None:
         log(f"{reason} clear sky-block-until failed: {exc}")
 
 
+def clear_chrome_restarted_at(reason: str = "post-clear") -> None:
+    """Drop chrome-restarted-at after Hold PASS so Sky leaves cold_chrome warming.
+
+    Soft-touch dwell does not make goto safe after a process restart; Hold clear
+    is the recovery signal. Leaving the stamp would keep refusing/deferring gotos
+    for the full post-restart settle even though the wall is gone.
+    """
+    path = os.environ.get(
+        "SCRAPER_CHROME_RESTARTED_AT",
+        os.environ.get("FLIGHT_CHROME_RESTARTED_AT", "/var/lib/flight-scraper/chrome-restarted-at"),
+    )
+    try:
+        p = Path(path)
+        if p.is_file():
+            p.unlink()
+            log(f"{reason} cleared chrome-restarted-at path={path}")
+        else:
+            log(f"{reason} chrome-restarted-at already absent path={path}")
+    except OSError as exc:
+        log(f"{reason} clear chrome-restarted-at failed: {exc}")
+
+
 def write_sky_wall_cleared_gen(reason: str = "post-clear") -> None:
     """Stamp sky-wall-cleared-gen so flyfix-api drops sticky PX siteStats / route cache.
 
@@ -525,6 +547,7 @@ def write_sky_quiet(reason: str = "post-clear") -> tuple[bool, str]:
         if reason == "post-clear":
             clear_sky_block_until(reason)
             write_sky_wall_cleared_gen(reason)
+            clear_chrome_restarted_at(reason)
         msg = f"{reason} quiet written path={quiet_path} until_ms={until} quiet_ms={quiet_ms}"
         log(msg)
         return True, msg
@@ -685,6 +708,52 @@ def maybe_requeue_exhausted_wall(
     return state, True
 
 
+def chrome_restarted_at_epoch_s() -> float | None:
+    """Epoch seconds of chrome-restarted-at, or None if absent/unparseable."""
+    path = os.environ.get(
+        "SCRAPER_CHROME_RESTARTED_AT",
+        os.environ.get("FLIGHT_CHROME_RESTARTED_AT", "/var/lib/flight-scraper/chrome-restarted-at"),
+    )
+    try:
+        raw = Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    try:
+        n = int(raw)
+        if n > 10_000_000_000:  # epoch ms
+            return n / 1000.0
+        return float(n)
+    except ValueError:
+        try:
+            return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+
+
+def chrome_restarted_stamp_present() -> bool:
+    """True while chrome-restarted-at exists (cleared on Hold PASS)."""
+    return chrome_restarted_at_epoch_s() is not None
+
+
+def post_restart_hold_reserve_ok(state: dict | None = None, now: float | None = None) -> bool:
+    """True when Chrome just restarted and we still have a reserved Hold try.
+
+    Sticky-profile process restarts are rare (health-only). Soft-touch+goto fails;
+    Hold is the approved recovery. The rolling ceiling must not block that one try.
+    Reserve = zero Hold attempts recorded since the restart stamp.
+    """
+    restarted = chrome_restarted_at_epoch_s()
+    if restarted is None:
+        return False
+    now = time.time() if now is None else float(now)
+    st = migrate_state(state or {}, now=now)
+    since = [float(t) for t in (st.get("attempts") or []) if float(t) >= restarted]
+    # Up to one wall's try budget past the rolling ceiling after a rare real restart.
+    return len(since) < wall_attempts_cap()
+
+
 def gate_cooldown_and_caps(
     state: dict, wall_uuid: str | None, now: float | None = None
 ) -> tuple[bool, str]:
@@ -692,6 +761,8 @@ def gate_cooldown_and_caps(
 
     Per wall: up to WALL_ATTEMPTS (default 3) while status != cleared.
     Same-wall retries: short gap (SAME_WALL_GAP_MIN_S). New wall uuid: COOLDOWN_S (180s).
+    Post-restart: one reserved Hold try may bypass window/ceiling caps while
+    chrome-restarted-at is still present (cleared on Hold PASS).
     """
     now = time.time() if now is None else float(now)
     window_s, window_cap, ceiling_s, ceiling_cap = rate_limit_config()
@@ -712,10 +783,15 @@ def gate_cooldown_and_caps(
         return False, f"cooldown after attempt ({rem}s left)"
     attempts = state.get("attempts") or []
     used_window = count_attempts_in_window(attempts, now, window_s)
-    if used_window >= window_cap:
-        return False, f"window_cap reached ({used_window}/{window_cap} in {window_s}s)"
     used_ceiling = count_attempts_in_window(attempts, now, ceiling_s)
+    reserve = post_restart_hold_reserve_ok(state, now=now)
+    if used_window >= window_cap:
+        if reserve:
+            return True, "ok_post_restart_reserve"
+        return False, f"window_cap reached ({used_window}/{window_cap} in {window_s}s)"
     if used_ceiling >= ceiling_cap:
+        if reserve:
+            return True, "ok_post_restart_reserve"
         return False, f"ceiling_cap reached ({used_ceiling}/{ceiling_cap} in {ceiling_s}s)"
     return True, "ok"
 

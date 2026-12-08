@@ -93,16 +93,23 @@ function chromeColdRemainingMs(now = Date.now(), withinMs = coldChromeWindowMs()
 }
 
 /**
- * Full CDP-goto quarantine after Chrome process restart: cold window + idle-rewarm.
- * Soft-touch is OK; Playwright goto (deep-link or home reload) re-arms PX.
- * Sticky profile/cookies survive recycle — stamp still means process restart.
+ * Brief settle after Chrome process restart before CDP goto.
+ *
+ * Soft-touch dwell does NOT make Playwright goto safe after a process restart —
+ * do not stack a long idle-rewarm quarantine. Recovery is X11 Hold (no CDP goto)
+ * clearing the wall, then resume. Override with SCRAPER_CHROME_POST_RESTART_SETTLE_MS.
  */
 function postRestartQuarantineMs() {
-  const rewarm = Math.min(
-    Math.max(Number(process.env.SCRAPER_SKY_IDLE_REWARM_MS || 2_700_000) || 2_700_000, 600_000),
-    6 * 3600_000,
-  );
-  return coldChromeWindowMs() + rewarm;
+  const raw = process.env.SCRAPER_CHROME_POST_RESTART_SETTLE_MS;
+  if (raw != null && String(raw).trim() !== '') {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) {
+      return Math.min(n, 60 * 60 * 1000);
+    }
+  }
+  // Default: short settle (2m). Legacy long quarantine (cold+rewarm) made Sky
+  // black out for ~45–60m after every recycle; Hold recovery needs minutes, not hours.
+  return Math.min(2 * 60 * 1000, coldChromeWindowMs());
 }
 
 /** Ms until post-restart quarantine ends (0 when clear). */
