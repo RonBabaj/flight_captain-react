@@ -124,6 +124,75 @@ function contextHasSkyCaptcha(context) {
   return false;
 }
 
+function skyHomeReloadedPath() {
+  return (
+    process.env.SCRAPER_SKY_HOME_RELOADED_AT ||
+    process.env.FLIGHT_SKY_HOME_RELOADED_AT ||
+    '/var/lib/flight-scraper/sky-home-reloaded-at'
+  );
+}
+
+function noteSkyHomeReloaded(at = Date.now()) {
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const file = skyHomeReloadedPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${at}\n`, 'utf8');
+  } catch {
+    /* ignore */
+  }
+}
+
+function loadSkyHomeReloadedAt() {
+  try {
+    const raw = require('fs').readFileSync(skyHomeReloadedPath(), 'utf8').trim();
+    const ts = Number(raw) || Date.parse(raw) || 0;
+    return Number.isFinite(ts) && ts > 0 ? ts : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** True when keepalive reload_home ran after the latest chrome-restarted-at stamp. */
+function homeReloadedSinceChromeRestart() {
+  try {
+    const { chromeRestartedAtMs } = require('./cdpHeal');
+    const restarted = chromeRestartedAtMs();
+    if (!restarted) return true;
+    const reloaded = loadSkyHomeReloadedAt();
+    return reloaded >= restarted;
+  } catch {
+    return true;
+  }
+}
+
+/** Soft-touch alone after cold is not enough — first deep-link still PX'd
+ * (sess_dnfn7gj2kydh) when keepalive jumped to 45m cadence and never reload_home'd. */
+function postRestartWarmWindowMs() {
+  try {
+    const { coldChromeWindowMs } = require('./cdpHeal');
+    const rewarm = Math.min(
+      Math.max(Number(process.env.SCRAPER_SKY_IDLE_REWARM_MS || 2_700_000) || 2_700_000, 600_000),
+      6 * 3600_000,
+    );
+    return coldChromeWindowMs() + rewarm;
+  } catch {
+    return 15 * 60_000 + 2_700_000;
+  }
+}
+
+function inPostRestartWarmWindow() {
+  try {
+    const { chromeRestartedAtMs } = require('./cdpHeal');
+    const restarted = chromeRestartedAtMs();
+    if (!restarted) return false;
+    return Date.now() - restarted < postRestartWarmWindowMs();
+  } catch {
+    return false;
+  }
+}
+
 /** Pure decision helper for soak/unit tests. */
 function decideHomeKeepalive(
   tabs,
@@ -134,6 +203,7 @@ function decideHomeKeepalive(
     cold = false,
     idleMs = 0,
     reloadAfterMs = 2_700_000,
+    needsPostColdReload = false,
   } = {},
 ) {
   const list = (tabs || []).map((u) => String(u || ''));
@@ -145,6 +215,11 @@ function decideHomeKeepalive(
     // During cold Chrome: soft-touch only — never reload (CDP goto re-arms PX).
     if (cold) {
       return { action: 'soft_touch', reason: 'home_present_cold' };
+    }
+    // Right after cold ends: one governor-gated bare-home reload before deep-links
+    // (soft-touch-only through cold left sess_dnfn7gj2kydh PX on first goto).
+    if (needsPostColdReload) {
+      return { action: 'reload_home', reason: 'home_present_post_cold' };
     }
     // After long idle, scroll soft-touch is not enough — reload bare home (governor-gated)
     // to refresh cookies/session before the next user deep-link.
@@ -416,6 +491,8 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
         6 * 3600_000,
       );
       const coldMs = chromeColdRemainingMsSafe();
+      const needsPostColdReload =
+        coldMs <= 0 && inPostRestartWarmWindow() && !homeReloadedSinceChromeRestart();
       const plan = decideHomeKeepalive(tabs, {
         blocked: isSkyscannerBlockedSafe(),
         quiet: decision && !decision.ok && decision.reason === 'quiet',
@@ -423,9 +500,10 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
         cold: coldMs > 0,
         idleMs,
         reloadAfterMs: reloadAfter,
+        needsPostColdReload,
       });
       console.log(
-        `[flight-scraper] sky home keepalive plan=${plan.action} reason=${plan.reason} tabs=${tabs.length} idleMs=${Math.round(idleMs)} coldMs=${coldMs}`,
+        `[flight-scraper] sky home keepalive plan=${plan.action} reason=${plan.reason} tabs=${tabs.length} idleMs=${Math.round(idleMs)} coldMs=${coldMs} needsPostColdReload=${needsPostColdReload ? 1 : 0}`,
       );
       if (plan.action === 'skip') return { ok: false, reason: plan.reason };
 
@@ -454,12 +532,24 @@ async function runSkyHomeKeepaliveOnce(config = {}) {
         try {
           await home.goto(skyHomeUrl(), { waitUntil: 'domcontentloaded', timeout: 25_000 });
           recordSkyNavigation();
+          let href = '';
+          try {
+            href = home.url();
+          } catch {
+            /* ignore */
+          }
+          if (urlIsCaptcha(href)) {
+            console.warn('[flight-scraper] sky home keepalive reload hit captcha — not stamping reloaded');
+            return { ok: false, reason: 'reload_captcha' };
+          }
+          noteSkyHomeReloaded();
         } catch {
           try {
             recordSkyNavigation();
           } catch {
             /* ignore */
           }
+          return { ok: false, reason: 'reload_failed' };
         }
         await softTouchHome(home);
         console.log('[flight-scraper] sky home keepalive reload ok');
@@ -499,12 +589,15 @@ function startSkyHomeKeepaliveLoop(config) {
     });
   };
 
-  // Poll often; throttle to cold cadence while chrome-restarted-at is fresh, else
-  // the normal 45m interval. Cold is 15m — a 45m timer never warms blank tabs in time.
+  // Poll often; throttle to cold/post-restart cadence while chrome-restarted-at is
+  // fresh, else the normal 45m interval. Cold is 15m — jumping to 45m right when
+  // cold ends skipped the post-cold reload_home (sess_dnfn7gj2kydh).
   const tickMs = 30_000;
   const tick = () => {
     const coldMs = chromeColdRemainingMsSafe();
-    const dueMs = coldMs > 0 ? keepaliveColdIntervalMs() : interval;
+    const warmPostRestart =
+      coldMs <= 0 && inPostRestartWarmWindow() && !homeReloadedSinceChromeRestart();
+    const dueMs = coldMs > 0 || warmPostRestart ? keepaliveColdIntervalMs() : interval;
     if (lastKeepaliveAttemptAt && Date.now() - lastKeepaliveAttemptAt < dueMs) return;
     run();
   };
@@ -514,7 +607,7 @@ function startSkyHomeKeepaliveLoop(config) {
   setTimeout(run, 20_000);
   keepaliveTimer = setInterval(tick, tickMs);
   console.log(
-    `[flight-scraper] sky home keepalive every ${Math.round(interval / 1000)}s (cold every ${Math.round(keepaliveColdIntervalMs() / 1000)}s; soft-touch / ensure home)`,
+    `[flight-scraper] sky home keepalive every ${Math.round(interval / 1000)}s (cold/post-restart every ${Math.round(keepaliveColdIntervalMs() / 1000)}s; soft-touch / reload / ensure home)`,
   );
 }
 
@@ -528,6 +621,11 @@ module.exports = {
   noteSkyHomeTouched,
   loadSkyHomeTouchedAt,
   homeTouchedSinceChromeRestart,
+  noteSkyHomeReloaded,
+  loadSkyHomeReloadedAt,
+  homeReloadedSinceChromeRestart,
+  postRestartWarmWindowMs,
+  inPostRestartWarmWindow,
   ensureSkyHomeTab,
   ensureSkyHomeAfterScrape,
   runSkyHomeKeepaliveOnce,
