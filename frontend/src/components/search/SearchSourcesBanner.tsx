@@ -48,7 +48,15 @@ function formatProviderError(raw: string): string {
   if (lower.includes('perimeterx') || lower.includes('captcha')) {
     return 'blocked by bot protection';
   }
-  if (/\bcold_chrome\b/.test(lower)) {
+  if (
+    /\bcold_chrome\b/.test(lower) ||
+    lower.includes('refused_post_restart_quarantine') ||
+    lower.includes('post_restart') ||
+    lower.includes('refused_untouched_home') ||
+    lower.includes('refused_unreloaded_home') ||
+    lower.includes('refused_cold_chrome') ||
+    lower.includes('refused_fresh_park')
+  ) {
     const wait = lower.match(/~(\d+)s/);
     if (wait) return `warming up — next update ~${wait[1]}s`;
     return 'warming up after Chrome restart';

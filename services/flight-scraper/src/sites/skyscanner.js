@@ -634,7 +634,6 @@ async function scrapeSkyscanner(req, config) {
             chromeColdRemainingMs,
             chromeRecentlyRestarted,
             chromeRestartedAtMs,
-            coldChromeWindowMs,
           } = require('../browser/cdpHeal');
           const { loadLastSkyNavAt } = require('../browser/skyPace');
           const { isSkyscannerBlocked } = require('../warm');
@@ -649,21 +648,15 @@ async function scrapeSkyscanner(req, config) {
             endedOnWall = false;
             return [];
           }
-          // Quarantine CDP Sky gotos (park + deep-link) for cold+rewarm after Chrome
-          // restart — soft-touch only. Post-cold reload_home and deep-links both PX'd.
+          // Defense in depth: governor should already defer as cold_chrome during
+          // post-restart quarantine. If we still reach here, refuse without PX risk.
           {
-            const restartedAt = chromeRestartedAtMs();
-            const sinceRestartMs = restartedAt ? Date.now() - restartedAt : Number.POSITIVE_INFINITY;
-            const quarantineMs =
-              coldChromeWindowMs() +
-              Math.min(
-                Math.max(Number(process.env.SCRAPER_SKY_IDLE_REWARM_MS || 2_700_000) || 2_700_000, 600_000),
-                6 * 3600_000,
-              );
-            if (Number.isFinite(sinceRestartMs) && sinceRestartMs < quarantineMs) {
+            const { chromePostRestartRemainingMs, postRestartQuarantineMs } = require('../browser/cdpHeal');
+            const waitMs = chromePostRestartRemainingMs();
+            if (waitMs > 0) {
               emptyReason = 'refused_post_restart_quarantine';
               console.log(
-                `[flight-scraper] sky refuse CDP goto during post-restart quarantine sinceRestartMs=${Math.round(sinceRestartMs)} windowMs=${quarantineMs}`,
+                `[flight-scraper] sky refuse CDP goto during post-restart quarantine waitMs=${waitMs} windowMs=${postRestartQuarantineMs()}`,
               );
               endedOnWall = false;
               return [];

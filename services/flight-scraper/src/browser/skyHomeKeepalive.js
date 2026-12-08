@@ -167,19 +167,9 @@ function homeReloadedSinceChromeRestart() {
   }
 }
 
-/**
- * After Chrome restart, any Playwright goto (deep-link or bare-home reload) re-arms
- * PX — soft-touch through cold stayed clean; post-cold reload_home stamped then
- * captcha-v2 appeared (~#321). Quarantine CDP Sky gotos for cold+rewarm.
- */
 function postRestartWarmWindowMs() {
   try {
-    const { coldChromeWindowMs } = require('./cdpHeal');
-    const rewarm = Math.min(
-      Math.max(Number(process.env.SCRAPER_SKY_IDLE_REWARM_MS || 2_700_000) || 2_700_000, 600_000),
-      6 * 3600_000,
-    );
-    return coldChromeWindowMs() + rewarm;
+    return require('./cdpHeal').postRestartQuarantineMs();
   } catch {
     return 15 * 60_000 + 2_700_000;
   }
@@ -187,10 +177,7 @@ function postRestartWarmWindowMs() {
 
 function inPostRestartWarmWindow() {
   try {
-    const { chromeRestartedAtMs } = require('./cdpHeal');
-    const restarted = chromeRestartedAtMs();
-    if (!restarted) return false;
-    return Date.now() - restarted < postRestartWarmWindowMs();
+    return require('./cdpHeal').chromePostRestartRemainingMs() > 0;
   } catch {
     return false;
   }

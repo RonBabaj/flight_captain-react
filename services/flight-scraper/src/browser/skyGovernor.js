@@ -301,8 +301,8 @@ function nextNavAllowedAt(now = Date.now()) {
   const quietWait = quietRemainingMs(now);
   let coldWait = 0;
   try {
-    const { chromeColdRemainingMs } = require('./cdpHeal');
-    coldWait = chromeColdRemainingMs(now);
+    const { chromeColdRemainingMs, chromePostRestartRemainingMs } = require('./cdpHeal');
+    coldWait = Math.max(chromeColdRemainingMs(now), chromePostRestartRemainingMs(now));
   } catch {
     /* ignore */
   }
@@ -322,13 +322,17 @@ function canNavigateNow(now = Date.now()) {
   if (quietMs > 0) {
     return { ok: false, reason: 'quiet', waitMs: quietMs };
   }
-  // Cold Chrome after watchdog/rollout restart: Sky nav re-arms PerimeterX.
-  // Defer (cache/quiet UX) until the cold window ends — do not goto.
+  // Cold Chrome / post-restart quarantine: Sky CDP goto re-arms PerimeterX.
+  // Defer with cold_chrome status (warming UX + cached offers) — not an error.
   try {
-    const { chromeColdRemainingMs } = require('./cdpHeal');
+    const { chromeColdRemainingMs, chromePostRestartRemainingMs } = require('./cdpHeal');
     const coldMs = chromeColdRemainingMs(now);
     if (coldMs > 0) {
       return { ok: false, reason: 'cold_chrome', waitMs: coldMs };
+    }
+    const quarantineMs = chromePostRestartRemainingMs(now);
+    if (quarantineMs > 0) {
+      return { ok: false, reason: 'cold_chrome', waitMs: quarantineMs };
     }
   } catch {
     /* cdpHeal optional in unit tests without the module path */
