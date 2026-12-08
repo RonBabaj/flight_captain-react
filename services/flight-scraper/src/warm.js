@@ -67,7 +67,10 @@ function loadSkyBlockUntil() {
   try {
     const raw = require('fs').readFileSync(skyBlockPath(), 'utf8').trim();
     const ts = Number(raw) || Date.parse(raw) || 0;
-    if (ts > skyscannerBlockedUntil) skyscannerBlockedUntil = ts;
+    // Adopt the file value even when lowered/zeroed. X11 Hold PASS writes "0";
+    // previously we only raised in-memory, so Node kept refusing deep-links as
+    // refused_sky_block_until after the wall was cleared on disk.
+    if (Number.isFinite(ts)) skyscannerBlockedUntil = Math.max(0, ts);
   } catch {
     /* missing in local/dev */
   }

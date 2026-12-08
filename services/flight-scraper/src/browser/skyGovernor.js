@@ -90,6 +90,19 @@ function quietUntilPath() {
   );
 }
 
+/**
+ * Monotonic stamp written only on real wall clear (Hold PASS / clearSkyscannerBlocked
+ * while blocked). flyfix-api watches this — NOT sky-quiet-until — so wall-set and
+ * exhaust quiet advances do not wipe the OTA route cache / sticky siteStats.
+ */
+function wallClearedGenPath() {
+  return (
+    process.env.SCRAPER_SKY_WALL_CLEARED_GEN ||
+    process.env.FLIGHT_SKY_WALL_CLEARED_GEN ||
+    '/var/lib/flight-scraper/sky-wall-cleared-gen'
+  );
+}
+
 function navLogPath() {
   return (
     process.env.SCRAPER_SKY_NAV_LOG ||
@@ -107,6 +120,8 @@ function cachePath() {
 }
 
 let quietUntil = 0;
+/** @type {string} wall | post-clear | exhaust | '' */
+let quietReason = '';
 /** @type {number[]} */
 let navLog = [];
 /** @type {Map<string, {offers: any[], fetchedAt: number, error?: string}>} */
@@ -129,23 +144,50 @@ function withNavGate(fn) {
   return run;
 }
 
+function parseQuietFileRaw(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return { until: 0, reason: '' };
+  const parts = trimmed.split(/\s+/);
+  const ts = Number(parts[0]) || Date.parse(parts[0]) || 0;
+  const reason = parts[1] ? String(parts[1]).trim() : '';
+  return { until: ts, reason };
+}
+
 function loadQuietUntil() {
   try {
-    const raw = fs.readFileSync(quietUntilPath(), 'utf8').trim();
-    const ts = Number(raw) || Date.parse(raw) || 0;
-    if (ts > quietUntil) quietUntil = ts;
+    const raw = fs.readFileSync(quietUntilPath(), 'utf8');
+    const parsed = parseQuietFileRaw(raw);
+    if (parsed.until > quietUntil) {
+      quietUntil = parsed.until;
+      if (parsed.reason) quietReason = parsed.reason;
+    }
   } catch {
     /* missing */
   }
   return quietUntil;
 }
 
-function persistQuietUntil(until) {
+function persistQuietUntil(until, reason = '') {
   quietUntil = until;
+  if (reason) quietReason = reason;
   try {
     const file = quietUntilPath();
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${until}\n`, 'utf8');
+    // "until reason" — first field stays parseable by older readers / X11 max().
+    const line = quietReason ? `${until} ${quietReason}\n` : `${until}\n`;
+    fs.writeFileSync(file, line, 'utf8');
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Stamp a wall-clear generation for flyfix-api sticky-siteStats invalidation. */
+function noteWallCleared(at = Date.now()) {
+  try {
+    const file = wallClearedGenPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${at}\n`, 'utf8');
+    console.log(`[flight-scraper] sky wall-cleared-gen=${at}`);
   } catch {
     /* ignore */
   }
@@ -323,15 +365,19 @@ function extendQuietUntil(at = Date.now(), reason = 'post-clear') {
   const until = at + postClearQuietMs();
   loadQuietUntil();
   if (until > quietUntil) {
-    persistQuietUntil(until);
+    persistQuietUntil(until, reason);
     console.log(
       `[flight-scraper] sky governor ${reason} quiet until=${new Date(until).toISOString()} (${postClearQuietMs()}ms)`,
     );
+  } else if (reason && reason !== quietReason) {
+    // Same/earlier until but newer semantic (e.g. wall then post-clear) — retag reason.
+    persistQuietUntil(quietUntil, reason);
   }
 }
 
 function notePostClearQuiet(at = Date.now()) {
   extendQuietUntil(at, 'post-clear');
+  noteWallCleared(at);
 }
 
 /** Wall detected — refuse new gotos for the quiet window (anti re-arm). */
@@ -383,11 +429,13 @@ function cacheResultPayload(entry, status) {
 
 function deferPayload(decision, entry) {
   const waitMs = decision.waitMs || Math.max(0, nextNavAllowedAt() - Date.now());
+  // Keep cold_chrome distinct from quiet — quiet means anti-rearm after wall/clear;
+  // cold_chrome means Chrome just restarted. Collapsing them made ops/UI misread restarts.
   const status =
     decision.reason === 'quiet'
       ? 'quiet'
       : decision.reason === 'cold_chrome'
-        ? 'quiet'
+        ? 'cold_chrome'
         : decision.reason === 'budget'
           ? 'queued'
           : 'paced';
@@ -622,6 +670,7 @@ function snapshot(now = Date.now()) {
     navWindowMs: navWindowMs(),
     minIntervalMs: skyMinNavIntervalMs(),
     quietUntil: quietUntil || 0,
+    quietReason: quietReason || undefined,
     quietRemainingMs: quietRemainingMs(now),
     nextNavAt: nextNavAllowedAt(now),
     waitMs: decision.ok ? 0 : decision.waitMs || 0,
@@ -635,6 +684,7 @@ function snapshot(now = Date.now()) {
 /** Test helper: reset in-memory governor state. */
 function _resetForTests() {
   quietUntil = 0;
+  quietReason = '';
   navLog = [];
   memoryCache.clear();
   inflight.clear();
@@ -660,6 +710,9 @@ module.exports = {
   recordSkyNavigation,
   notePostClearQuiet,
   noteWallQuiet,
+  noteWallCleared,
+  wallClearedGenPath,
+  parseQuietFileRaw,
   getCacheEntry,
   putCache,
   runGovernedSkyScrape,

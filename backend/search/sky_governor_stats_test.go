@@ -1,6 +1,7 @@
 package search
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -103,5 +104,56 @@ func TestOtaCache_preservesSiteStatsAcrossLaterPXLastRun(t *testing.T) {
 	}
 	if !strings.Contains(note, "skyscanner:9") {
 		t.Fatalf("note=%q", note)
+	}
+}
+
+func TestOtaScrapeHasIncompleteSites_coldChrome(t *testing.T) {
+	incomplete := otaScrapeHasIncompleteSites([]otaScraperSiteResult{
+		{Site: "kiwi", Offers: []map[string]interface{}{{"id": "k"}}},
+		{Site: "skyscanner", Status: "cold_chrome", WaitMs: 120000},
+	})
+	if !incomplete {
+		t.Fatal("cold_chrome sky with 0 offers should skip combined cache")
+	}
+}
+
+func TestMaybeInvalidateAfterSkyWallClear_usesClearedGenNotQuiet(t *testing.T) {
+	dir := t.TempDir()
+	quiet := dir + "/sky-quiet-until"
+	gen := dir + "/sky-wall-cleared-gen"
+	t.Setenv("SCRAPER_SKY_QUIET_UNTIL", quiet)
+	t.Setenv("SCRAPER_SKY_WALL_CLEARED_GEN", gen)
+
+	p := &OtaScraperProvider{
+		cache: &otaScraperCache{items: map[string]otaScraperCacheEntry{}, ttl: time.Minute},
+	}
+	p.cache.set("ota|TLV|MAD", []ProviderResult{{ID: "1"}}, []ProviderSiteStat{
+		{Provider: "skyscanner", Results: 9, Status: "live"},
+	})
+	p.setLastSiteStats([]ProviderSiteStat{
+		{Provider: "skyscanner", Results: 0, Err: "skyscanner blocked (perimeterx captcha)"},
+	})
+
+	// Wall-set quiet alone must NOT wipe cache.
+	if err := os.WriteFile(quiet, []byte("9999999999999 wall\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.maybeInvalidateAfterSkyWallClear()
+	if _, _, ok := p.cache.get("ota|TLV|MAD"); !ok {
+		t.Fatal("wall quiet must not clear route cache")
+	}
+
+	// Real clear stamp must wipe sticky PX + cache.
+	if err := os.WriteFile(gen, []byte("1001\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.maybeInvalidateAfterSkyWallClear()
+	if _, _, ok := p.cache.get("ota|TLV|MAD"); ok {
+		t.Fatal("wall-cleared-gen must clear route cache")
+	}
+	for _, s := range p.LastSiteStats() {
+		if s.Provider == "skyscanner" && strings.Contains(strings.ToLower(s.Err), "perimeterx") {
+			t.Fatalf("sticky PX should be cleared: %+v", s)
+		}
 	}
 }

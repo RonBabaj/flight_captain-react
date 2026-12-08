@@ -479,12 +479,32 @@ def clear_sky_block_until(reason: str = "post-clear") -> None:
         log(f"{reason} clear sky-block-until failed: {exc}")
 
 
+def write_sky_wall_cleared_gen(reason: str = "post-clear") -> None:
+    """Stamp sky-wall-cleared-gen so flyfix-api drops sticky PX siteStats / route cache.
+
+    Distinct from sky-quiet-until: wall-set and exhaust also extend quiet, but must
+    not wipe good OTA cache entries. Only real clears write this stamp.
+    """
+    gen_path = os.environ.get(
+        "SCRAPER_SKY_WALL_CLEARED_GEN", "/var/lib/flight-scraper/sky-wall-cleared-gen"
+    )
+    try:
+        Path(gen_path).parent.mkdir(parents=True, exist_ok=True)
+        gen = int(time.time() * 1000)
+        Path(gen_path).write_text(f"{gen}\n", encoding="utf-8")
+        log(f"{reason} wall-cleared-gen={gen} path={gen_path}")
+    except OSError as exc:
+        log(f"{reason} wall-cleared-gen write failed: {exc}")
+
+
 def write_sky_quiet(reason: str = "post-clear") -> tuple[bool, str]:
     """Extend sky-quiet-until so the governor defers Sky gotos (anti re-arm).
 
     Used after a successful clear *and* after per-wall attempts are exhausted while
     the captcha tab is still up — otherwise quiet from noteWallQuiet can expire
     within ~1m of exhaust and the next search re-navs into the same dead wall.
+
+    File format: \"<until_ms> [reason]\" — first field stays numeric for older readers.
     """
     try:
         quiet_ms = int(os.environ.get("SCRAPER_SKY_POST_CLEAR_QUIET_MS", "300000") or "300000")
@@ -492,18 +512,19 @@ def write_sky_quiet(reason: str = "post-clear") -> tuple[bool, str]:
             "SCRAPER_SKY_QUIET_UNTIL", "/var/lib/flight-scraper/sky-quiet-until"
         )
         until = int(time.time() * 1000) + max(0, quiet_ms)
-        # Never shorten an existing quieter window.
+        # Never shorten an existing quieter window (first token may be followed by reason).
         try:
             existing = Path(quiet_path).read_text(encoding="utf-8").strip()
             if existing:
-                until = max(until, int(float(existing)))
-        except (OSError, ValueError):
+                until = max(until, int(float(existing.split()[0])))
+        except (OSError, ValueError, IndexError):
             pass
         Path(quiet_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(quiet_path).write_text(f"{until}\n", encoding="utf-8")
-        # Only clear the 4h block on successful clear — not on exhaust.
+        Path(quiet_path).write_text(f"{until} {reason}\n", encoding="utf-8")
+        # Only clear the 4h block + API sticky cache on successful clear — not on exhaust.
         if reason == "post-clear":
             clear_sky_block_until(reason)
+            write_sky_wall_cleared_gen(reason)
         msg = f"{reason} quiet written path={quiet_path} until_ms={until} quiet_ms={quiet_ms}"
         log(msg)
         return True, msg

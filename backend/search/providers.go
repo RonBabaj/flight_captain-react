@@ -487,7 +487,7 @@ type ProviderSiteStat struct {
 	DurationMs    int64  `json:"durationMs,omitempty"`
 	Results       int    `json:"results"`
 	Err           string `json:"error,omitempty"`
-	// Sky governor fields (skyscanner): live|cached|stale|paced|queued|quiet|error|empty
+	// Sky governor fields (skyscanner): live|cached|stale|paced|queued|quiet|cold_chrome|error|empty
 	Status        string `json:"status,omitempty"`
 	CacheHit      bool   `json:"cacheHit,omitempty"`
 	Stale         bool   `json:"stale,omitempty"`

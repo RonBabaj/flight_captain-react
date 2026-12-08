@@ -51,8 +51,9 @@ type OtaScraperProvider struct {
 	cache   *otaScraperCache
 	lastMu  sync.RWMutex
 	lastRun []ProviderSiteStat
-	// lastClearedQuietMs is the sky-quiet-until value we already invalidated for (Hold PASS).
-	lastClearedQuietMs int64
+	// lastWallClearedGen is the sky-wall-cleared-gen stamp we already invalidated for.
+	// Written only on real Hold PASS / clearSkyscannerBlocked — not on wall-set quiet.
+	lastWallClearedGen int64
 }
 
 type otaScraperCache struct {
@@ -106,7 +107,7 @@ func summarizeMultisiteSites(sites []ProviderSiteStat) string {
 		status := strings.ToLower(strings.TrimSpace(s.Status))
 		if err == "" && s.Results == 0 {
 			switch status {
-			case "paced", "queued", "quiet":
+			case "paced", "queued", "quiet", "cold_chrome":
 				if s.WaitMs > 0 {
 					err = fmt.Sprintf("%s (next update ~%ds)", status, (s.WaitMs+999)/1000)
 				} else {
@@ -547,7 +548,7 @@ func markSiteStatsCacheHit(stats []ProviderSiteStat) []ProviderSiteStat {
 }
 
 // ClearStickySkyFailures drops in-memory lastRun PX/blocked notes and optionally the
-// whole route cache. Called when Hold PASS extends sky-quiet-until (post-clear).
+// whole route cache. Called when sky-wall-cleared-gen advances (Hold PASS / clear).
 func (p *OtaScraperProvider) ClearStickySkyFailures(clearRouteCache bool) {
 	if p == nil {
 		return
@@ -574,40 +575,40 @@ func (p *OtaScraperProvider) ClearStickySkyFailures(clearRouteCache bool) {
 	}
 }
 
-func skyQuietUntilPath() string {
-	if v := strings.TrimSpace(os.Getenv("SCRAPER_SKY_QUIET_UNTIL")); v != "" {
+func skyWallClearedGenPath() string {
+	if v := strings.TrimSpace(os.Getenv("SCRAPER_SKY_WALL_CLEARED_GEN")); v != "" {
 		return v
 	}
-	if v := strings.TrimSpace(os.Getenv("FLIGHT_SKY_QUIET_UNTIL")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("FLIGHT_SKY_WALL_CLEARED_GEN")); v != "" {
 		return v
 	}
-	return "/var/lib/flight-scraper/sky-quiet-until"
+	return "/var/lib/flight-scraper/sky-wall-cleared-gen"
 }
 
-// maybeInvalidateAfterSkyWallClear watches the Hold post-clear quiet stamp. When it
-// advances, drop sticky PX siteStats and the route cache so the UI cannot keep
-// showing "blocked" from a prior incomplete scrape.
+// maybeInvalidateAfterSkyWallClear watches sky-wall-cleared-gen (Hold PASS /
+// clearSkyscannerBlocked only). Wall-set / exhaust quiet must NOT wipe the route
+// cache — that was wiping good MAD entries whenever a background refresh hit PX.
 func (p *OtaScraperProvider) maybeInvalidateAfterSkyWallClear() {
 	if p == nil {
 		return
 	}
-	raw, err := os.ReadFile(skyQuietUntilPath())
+	raw, err := os.ReadFile(skyWallClearedGenPath())
 	if err != nil {
 		return
 	}
-	until, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
-	if err != nil || until <= 0 {
+	gen, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || gen <= 0 {
 		return
 	}
 	p.lastMu.Lock()
-	prev := p.lastClearedQuietMs
-	if until <= prev {
+	prev := p.lastWallClearedGen
+	if gen <= prev {
 		p.lastMu.Unlock()
 		return
 	}
-	p.lastClearedQuietMs = until
+	p.lastWallClearedGen = gen
 	p.lastMu.Unlock()
-	log.Printf("[MULTISITE] sky quiet-until advanced until_ms=%d — invalidate sticky Sky failures", until)
+	log.Printf("[MULTISITE] sky wall-cleared-gen=%d — invalidate sticky Sky failures", gen)
 	p.ClearStickySkyFailures(true)
 }
 
@@ -621,7 +622,7 @@ func otaScrapeHasIncompleteSites(sites []otaScraperSiteResult) bool {
 		// Governor deferral is intentional — not a scrape failure. Skip caching the
 		// combined kiwi+sky payload so the next search can retry Sky, but do not
 		// treat paced/queued/quiet as PX/timeout incomplete for error aggregation.
-		if status == "paced" || status == "queued" || status == "quiet" {
+		if status == "paced" || status == "queued" || status == "quiet" || status == "cold_chrome" {
 			return true
 		}
 		err := strings.ToLower(strings.TrimSpace(s.Error))

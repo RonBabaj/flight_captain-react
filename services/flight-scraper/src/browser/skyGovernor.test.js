@@ -213,7 +213,41 @@ test('runGovernedSkyScrape defers live nav while Chrome is cold after restart', 
   };
   const out = await g.runGovernedSkyScrape(baseReq({ destination: 'ATH' }), {}, scrapeFn);
   assert.equal(liveCalls, 0, 'must not goto Sky on cold Chrome');
-  assert.equal(out.status, 'quiet');
+  assert.equal(out.status, 'cold_chrome');
   assert.ok((out.note || '').includes('cold_chrome'), `note=${out.note}`);
   assert.ok((out.waitMs || 0) > 0);
+});
+
+test('notePostClearQuiet stamps wall-cleared-gen; noteWallQuiet does not', () => {
+  const genPath = path.join(tmpRoot, 'sky-wall-cleared-gen');
+  process.env.SCRAPER_SKY_WALL_CLEARED_GEN = genPath;
+  process.env.SCRAPER_SKY_POST_CLEAR_QUIET_MS = '60000';
+  fs.writeFileSync(process.env.SCRAPER_SKY_QUIET_UNTIL, '0\n', 'utf8');
+  try {
+    fs.unlinkSync(genPath);
+  } catch {
+    /* missing */
+  }
+  delete require.cache[require.resolve('./skyPace')];
+  delete require.cache[require.resolve('./skyGovernor')];
+  const g = require('./skyGovernor');
+  g._resetForTests();
+  g.noteWallQuiet();
+  assert.equal(fs.existsSync(genPath), false, 'wall quiet must not stamp wall-cleared-gen');
+  const quietRaw = fs.readFileSync(process.env.SCRAPER_SKY_QUIET_UNTIL, 'utf8').trim();
+  assert.ok(quietRaw.includes('wall'), `quiet file should tag wall: ${quietRaw}`);
+  g.notePostClearQuiet();
+  assert.equal(fs.existsSync(genPath), true, 'post-clear must stamp wall-cleared-gen');
+  const gen = Number(fs.readFileSync(genPath, 'utf8').trim());
+  assert.ok(gen > 0);
+});
+
+test('parseQuietFileRaw keeps first-field compat', () => {
+  delete require.cache[require.resolve('./skyGovernor')];
+  const g = require('./skyGovernor');
+  assert.deepEqual(g.parseQuietFileRaw('1796730629975'), { until: 1796730629975, reason: '' });
+  assert.deepEqual(g.parseQuietFileRaw('1796730629975 wall'), {
+    until: 1796730629975,
+    reason: 'wall',
+  });
 });
