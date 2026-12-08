@@ -1,0 +1,56 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { decideHomeKeepalive, keepaliveIntervalMs } = require('./skyHomeKeepalive');
+
+test('decideHomeKeepalive: soft-touch when bare home present', () => {
+  const d = decideHomeKeepalive([
+    'https://www.skyscanner.fr/',
+    'https://www.skyscanner.fr/transport/vols/tlv/mad/261219/261226/',
+    'about:blank',
+  ]);
+  assert.equal(d.action, 'soft_touch');
+  assert.equal(d.reason, 'home_present');
+});
+
+test('decideHomeKeepalive: park blank when home missing (sess_dnfa4frd07rn shape)', () => {
+  const d = decideHomeKeepalive([
+    'https://www.skyscanner.fr/transport/vols/tlv/mad/261226/270102/',
+    'https://www.skyscanner.fr/transport/vols/tlv/ath/261228/270104/',
+    'about:blank',
+  ]);
+  assert.equal(d.action, 'park_blank_to_home');
+  assert.equal(d.reason, 'home_missing_blank');
+});
+
+test('decideHomeKeepalive: open home when only listings', () => {
+  const d = decideHomeKeepalive([
+    'https://www.skyscanner.fr/transport/vols/tlv/mad/261219/261226/',
+  ]);
+  assert.equal(d.action, 'open_home_tab');
+  assert.equal(d.reason, 'home_missing_listings_only');
+});
+
+test('decideHomeKeepalive: skip on captcha / quiet / busy / block', () => {
+  assert.equal(
+    decideHomeKeepalive(['https://www.skyscanner.fr/sttc/px/captcha-v2/index.html'], {}).action,
+    'skip',
+  );
+  assert.equal(decideHomeKeepalive(['https://www.skyscanner.fr/'], { quiet: true }).reason, 'quiet');
+  assert.equal(decideHomeKeepalive(['https://www.skyscanner.fr/'], { busy: true }).reason, 'search_busy');
+  assert.equal(decideHomeKeepalive(['https://www.skyscanner.fr/'], { blocked: true }).reason, 'sky_block');
+});
+
+test('keepalive interval defaults on and can disable', () => {
+  const prev = process.env.SCRAPER_SKY_HOME_KEEPALIVE_MS;
+  try {
+    delete process.env.SCRAPER_SKY_HOME_KEEPALIVE_MS;
+    assert.equal(keepaliveIntervalMs(), 2_700_000);
+    process.env.SCRAPER_SKY_HOME_KEEPALIVE_MS = '0';
+    assert.equal(keepaliveIntervalMs(), 0);
+  } finally {
+    if (prev === undefined) delete process.env.SCRAPER_SKY_HOME_KEEPALIVE_MS;
+    else process.env.SCRAPER_SKY_HOME_KEEPALIVE_MS = prev;
+  }
+});

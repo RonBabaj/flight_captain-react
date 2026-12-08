@@ -357,6 +357,16 @@ async function withPageViaCdp(cdpUrl, config, fn, _proxyUrl, options = {}) {
           /* ignore */
         }
       }
+      // Home was navigated into a listing on this page — restore a bare home tab so
+      // the next post-idle search is not stuck with only stale listings + blank.
+      if (site === 'skyscanner') {
+        try {
+          const { ensureSkyHomeAfterScrape } = require('./skyHomeKeepalive');
+          await ensureSkyHomeAfterScrape(context);
+        } catch {
+          /* best-effort */
+        }
+      }
       if (site) {
         await closePoisonedTabs(context, site);
       }
@@ -438,6 +448,14 @@ async function withCdpBrowser(config, fn) {
         const keepCaptcha = keepCaptchaTabsForVnc() && isCaptchaHardUrl(pageUrl);
         if (!reuse && !keepSkyListing && !keepCaptcha && !opts.keepOpen) {
           await page.close().catch(() => {});
+        }
+        if (site === 'skyscanner') {
+          try {
+            const { ensureSkyHomeAfterScrape } = require('./skyHomeKeepalive');
+            await ensureSkyHomeAfterScrape(context);
+          } catch {
+            /* best-effort */
+          }
         }
         if (site) {
           await closePoisonedTabs(context, site);
