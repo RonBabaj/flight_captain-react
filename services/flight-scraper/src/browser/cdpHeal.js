@@ -62,10 +62,16 @@ function chromeRestartedAtPath() {
   );
 }
 
-/** How long after a Chrome restart we treat the session as PX-cold. Default 15m. */
+/**
+ * How long after a Chrome restart we treat the session as PX-cold.
+ * Default 2m when X11 Hold recovery is enabled (long blackouts are not acceptable —
+ * Hold clears the wall). Legacy 15m only when Hold is off.
+ */
 function coldChromeWindowMs() {
-  const n = Number(process.env.SCRAPER_CHROME_COLD_MS || process.env.FLIGHT_CHROME_COLD_MS || 15 * 60 * 1000);
-  if (!Number.isFinite(n) || n < 0) return 15 * 60 * 1000;
+  const holdOn = String(process.env.SCRAPER_PX_X11_REPLAY || '').trim() === '1';
+  const fallback = holdOn ? 2 * 60 * 1000 : 15 * 60 * 1000;
+  const n = Number(process.env.SCRAPER_CHROME_COLD_MS || process.env.FLIGHT_CHROME_COLD_MS || fallback);
+  if (!Number.isFinite(n) || n < 0) return fallback;
   return Math.min(n, 60 * 60 * 1000);
 }
 
