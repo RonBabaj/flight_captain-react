@@ -161,7 +161,12 @@ mark_flight_chrome_restarted() {
   log "chrome-restarted-at stamped cold_ms=${cold_ms} (no quiet — keepalive may warm home)"
 }
 
-log "Starting Google Chrome on DISPLAY=${DISPLAY} port=${PORT} profile=${PROFILE}"
+# Boot on bare Skyscanner home via normal Chrome navigation — not about:blank.
+# Playwright CDP goto(home) ~20–90s after a cold restart re-armed PerimeterX
+# (captcha-v2 after #316 allowDuringCold park). Native startup URL keeps cookies
+# warm without an automated goto during the cold window.
+SKY_BOOT_URL="${FLIGHT_CHROME_BOOT_URL:-https://www.skyscanner.fr/}"
+log "Starting Google Chrome on DISPLAY=${DISPLAY} port=${PORT} profile=${PROFILE} boot=${SKY_BOOT_URL}"
 sudo -u "$USER_RUN" env DISPLAY="$DISPLAY" nohup google-chrome-stable \
   --remote-debugging-port="${PORT}" \
   --remote-debugging-address=127.0.0.1 \
@@ -175,7 +180,7 @@ sudo -u "$USER_RUN" env DISPLAY="$DISPLAY" nohup google-chrome-stable \
   --disable-blink-features=AutomationControlled \
   --window-size=1400,900 \
   "${CHROME_PROXY_EXTRA[@]}" \
-  about:blank \
+  "${SKY_BOOT_URL}" \
   >>"/var/log/flight-chrome.log" 2>&1 &
 
 for _ in $(seq 1 30); do
