@@ -170,6 +170,15 @@ mark_flight_chrome_restarted() {
 # Playwright CDP goto(home) ~20–90s after a cold restart re-armed PerimeterX
 # (captcha-v2 after #316 allowDuringCold park). Native startup URL keeps cookies
 # warm without an automated goto during the cold window.
+#
+# Drop session restore files only (keep Cookies / Login Data). Sticky profile
+# otherwise reopens captcha-v2 tabs from the last crash/kill and skips the boot URL.
+if [[ -d "${PROFILE}/Default" ]]; then
+  rm -f "${PROFILE}/Default/Current Session" "${PROFILE}/Default/Current Tabs" \
+    "${PROFILE}/Default/Last Session" "${PROFILE}/Default/Last Tabs" 2>/dev/null || true
+  rm -rf "${PROFILE}/Default/Sessions" 2>/dev/null || true
+  log "cleared Chrome session restore tabs (cookies kept)"
+fi
 SKY_BOOT_URL="${FLIGHT_CHROME_BOOT_URL:-https://www.skyscanner.fr/}"
 log "Starting Google Chrome on DISPLAY=${DISPLAY} port=${PORT} profile=${PROFILE} boot=${SKY_BOOT_URL}"
 sudo -u "$USER_RUN" env DISPLAY="$DISPLAY" nohup google-chrome-stable \
