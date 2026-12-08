@@ -228,6 +228,21 @@ async function pickReusablePage(context, site, opts = {}) {
       }
       if (isSkyBareHomeUrl(url)) return p;
     }
+    // 4) Last resort before newPage(about:blank): any healthy mismatched listing.
+    // After a successful scrape the home tab often disappears; without this fallback
+    // sess_dnfa4frd07rn opened blank → refused deep-link → false "empty or unmatched json".
+    // Caller MUST park to home before searching a different dated path.
+    for (const p of context.pages()) {
+      let url = '';
+      try {
+        url = p.url();
+      } catch {
+        continue;
+      }
+      if (!isHealthySkyResultsUrl(url)) continue;
+      if (await pageLooksBlocked(p)) continue;
+      return p;
+    }
   }
   return null;
 }

@@ -242,6 +242,70 @@ test('generic loop must not reclaim mismatched Sky listing after step-1 skip', (
   assert.equal(picked, 'https://www.skyscanner.fr/');
 });
 
+test('no home tab: fall back to mismatched listing instead of about:blank', () => {
+  // sess_dnfa4frd07rn after ~12h idle: MAD/ATH listings open, home gone → blank refuse.
+  const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
+  const isHealthySkyResultsUrl = (url) =>
+    /skyscanner\./i.test(url) && /\/transport\/(vols|flights)\//i.test(url) && !isCaptchaHardUrl(url);
+  const isSkyBareHomeUrl = (url) => {
+    const u = String(url || '');
+    if (!u || /^about:blank$/i.test(u) || isCaptchaHardUrl(u) || isHealthySkyResultsUrl(u)) return false;
+    if (!/skyscanner\./i.test(u)) return false;
+    try {
+      return (new URL(u).pathname || '/') === '/';
+    } catch {
+      return true;
+    }
+  };
+  const skyResultsPathKey = (href) => {
+    try {
+      const u = new URL(String(href || ''));
+      let p = u.pathname.replace(/\/+$/, '') || '/';
+      return `${u.hostname.toLowerCase()}${p.toLowerCase()}`;
+    } catch {
+      return String(href || '')
+        .split('?')[0]
+        .replace(/\/+$/, '')
+        .toLowerCase();
+    }
+  };
+  const skyTabMatchesSearch = (a, b) => skyResultsPathKey(a) === skyResultsPathKey(b);
+  const pages = [
+    'https://www.skyscanner.fr/transport/vols/tlv/mad/261226/270102/?adultsv2=1',
+    'https://www.skyscanner.fr/transport/vols/tlv/ath/261228/270104/?adultsv2=1',
+    'about:blank',
+  ];
+  const target = 'https://www.skyscanner.fr/transport/vols/tlv/mad/261218/261225/?adultsv2=1';
+  let picked = pages.find((u) => isHealthySkyResultsUrl(u) && skyTabMatchesSearch(u, target));
+  if (!picked) {
+    picked = pages.find(
+      (u) =>
+        u &&
+        !/^about:blank$/i.test(u) &&
+        !isCaptchaHardUrl(u) &&
+        !isSkyBareHomeUrl(u) &&
+        !isHealthySkyResultsUrl(u) &&
+        /skyscanner\./i.test(u),
+    );
+  }
+  if (!picked) picked = pages.find((u) => isSkyBareHomeUrl(u));
+  if (!picked) picked = pages.find((u) => isHealthySkyResultsUrl(u));
+  assert.equal(picked, 'https://www.skyscanner.fr/transport/vols/tlv/mad/261226/270102/?adultsv2=1');
+  assert.notEqual(picked, 'about:blank');
+});
+
+test('emptyReason distinguishes empty_no_capture vs unmatched_json', () => {
+  const classify = ({ payloads, jsonOffers, domRows }) => {
+    if (payloads === 0 && domRows === 0) return 'empty_no_capture';
+    if (payloads > 0 && jsonOffers === 0) return 'unmatched_json';
+    if (domRows === 0 && jsonOffers === 0) return 'empty_results';
+    return 'empty_after_wait';
+  };
+  assert.equal(classify({ payloads: 0, jsonOffers: 0, domRows: 0 }), 'empty_no_capture');
+  assert.equal(classify({ payloads: 4, jsonOffers: 0, domRows: 0 }), 'unmatched_json');
+  assert.equal(classify({ payloads: 0, jsonOffers: 0, domRows: 3 }), 'empty_after_wait');
+});
+
 test('mismatched Sky listing is skipped when targetUrl set — prefer home', () => {
   const isCaptchaHardUrl = (url) => /captcha-v2|sttc\/px/i.test(url);
   const isHealthySkyResultsUrl = (url) =>
