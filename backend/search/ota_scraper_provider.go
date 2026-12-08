@@ -51,6 +51,8 @@ type OtaScraperProvider struct {
 	cache   *otaScraperCache
 	lastMu  sync.RWMutex
 	lastRun []ProviderSiteStat
+	// lastClearedQuietMs is the sky-quiet-until value we already invalidated for (Hold PASS).
+	lastClearedQuietMs int64
 }
 
 type otaScraperCache struct {
@@ -60,8 +62,9 @@ type otaScraperCache struct {
 }
 
 type otaScraperCacheEntry struct {
-	results []ProviderResult
-	expires time.Time
+	results   []ProviderResult
+	siteStats []ProviderSiteStat
+	expires   time.Time
 }
 
 type otaScraperSearchRequest struct {
@@ -264,20 +267,39 @@ func (p *OtaScraperProvider) Ping(ctx context.Context) (ok bool, detail string) 
 	return true, "ok"
 }
 
-func (c *otaScraperCache) get(key string) ([]ProviderResult, bool) {
+func (c *otaScraperCache) get(key string) (results []ProviderResult, siteStats []ProviderSiteStat, ok bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	e, ok := c.items[key]
-	if !ok || time.Now().After(e.expires) {
-		return nil, false
+	e, found := c.items[key]
+	if !found || time.Now().After(e.expires) {
+		return nil, nil, false
 	}
-	return e.results, true
+	stats := append([]ProviderSiteStat(nil), e.siteStats...)
+	return e.results, stats, true
 }
 
-func (c *otaScraperCache) set(key string, results []ProviderResult) {
+func (c *otaScraperCache) set(key string, results []ProviderResult, siteStats []ProviderSiteStat) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.items[key] = otaScraperCacheEntry{results: results, expires: time.Now().Add(c.ttl)}
+	c.items[key] = otaScraperCacheEntry{
+		results:   results,
+		siteStats: append([]ProviderSiteStat(nil), siteStats...),
+		expires:   time.Now().Add(c.ttl),
+	}
+}
+
+// delete removes a cached route (e.g. after Hold PASS so the next search re-scrapes).
+func (c *otaScraperCache) delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.items, key)
+}
+
+// clearAll drops every route — used when Sky wall clears so blocked notes cannot stick.
+func (c *otaScraperCache) clearAll() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.items = make(map[string]otaScraperCacheEntry)
 }
 
 func (c *otaScraperCache) evict() {
@@ -307,6 +329,7 @@ func (p *OtaScraperProvider) Search(ctx context.Context, req SearchRequest) ([]P
 	if p == nil {
 		return nil, fmt.Errorf("multisite scraper not configured")
 	}
+	p.maybeInvalidateAfterSkyWallClear()
 	// Open-jaw / extra hops: scrape each leg as one-way (same decomposition as GF2)
 	// then CombineOneWayBatches — previously we skipped and left DD GF2-only.
 	if IsOpenJaw(req) || HasExtraLegs(req) {
@@ -409,8 +432,13 @@ func (p *OtaScraperProvider) searchDynamicDestination(ctx context.Context, req S
 // already holds the process-wide CDP scrape gate (dynamic-destination multi-leg).
 func (p *OtaScraperProvider) searchSingle(ctx context.Context, req SearchRequest, acquireSem bool) ([]ProviderResult, error) {
 	key := p.cacheKey(req)
-	if cached, ok := p.cache.get(key); ok {
-		log.Printf("[MULTISITE] cacheHit=true results=%d", len(cached))
+	if cached, stats, ok := p.cache.get(key); ok {
+		// Restore the siteStats that were cached with this route. Previously we only
+		// returned offers and left lastRun from a later PX failure on another route
+		// (sess_dnfb82660fkr MAD cacheHit showed BCN's "skyscanner blocked").
+		hitStats := markSiteStatsCacheHit(stats)
+		p.setLastSiteStats(hitStats)
+		log.Printf("[MULTISITE] cacheHit=true results=%d sites=%d", len(cached), len(hitStats))
 		return cached, nil
 	}
 
@@ -480,14 +508,107 @@ func (p *OtaScraperProvider) searchSingle(ctx context.Context, req SearchRequest
 		}
 		return nil, fmt.Errorf("multisite scraper: no offers from configured sites")
 	}
+	stats := siteStatsFromScrapeResults(parsed.Sites)
 	// Do not cache kiwi-only (or partial) successes when another configured site timed out /
 	// hit PX — that made sess_dn9aimj47mrb look like a live Sky win and blocked UI retests.
 	if len(results) > 0 && !otaScrapeHasIncompleteSites(parsed.Sites) {
-		p.cache.set(key, results)
+		p.cache.set(key, results, stats)
 	} else if otaScrapeHasIncompleteSites(parsed.Sites) {
 		log.Printf("[MULTISITE] skip cache: incomplete site results (will retry sky/kiwi next search)")
+		// Drop any older complete entry for this route so a prior success cannot
+		// mask a fresh PX/empty until TTL — and so Hold-clear retests always live-scrape.
+		if p.cache != nil {
+			p.cache.delete(key)
+		}
 	}
 	return results, nil
+}
+
+// markSiteStatsCacheHit copies stats and marks each as a cache hit for UI notes.
+func markSiteStatsCacheHit(stats []ProviderSiteStat) []ProviderSiteStat {
+	if len(stats) == 0 {
+		return nil
+	}
+	out := make([]ProviderSiteStat, len(stats))
+	copy(out, stats)
+	for i := range out {
+		out[i].CacheHit = true
+		if out[i].Status == "" || out[i].Status == "live" || out[i].Status == "error" {
+			if out[i].Results > 0 {
+				out[i].Status = "cached"
+			}
+		}
+		out[i].Err = "" // never replay a prior failure string on a successful cached route
+		if out[i].Results == 0 && out[i].Status == "cached" {
+			out[i].Status = "cached"
+		}
+	}
+	return out
+}
+
+// ClearStickySkyFailures drops in-memory lastRun PX/blocked notes and optionally the
+// whole route cache. Called when Hold PASS extends sky-quiet-until (post-clear).
+func (p *OtaScraperProvider) ClearStickySkyFailures(clearRouteCache bool) {
+	if p == nil {
+		return
+	}
+	p.lastMu.Lock()
+	cleaned := make([]ProviderSiteStat, 0, len(p.lastRun))
+	for _, s := range p.lastRun {
+		err := strings.ToLower(s.Err)
+		if s.Provider == "skyscanner" && (strings.Contains(err, "perimeterx") ||
+			strings.Contains(err, "captcha") ||
+			strings.Contains(err, "blocked") ||
+			strings.Contains(err, "empty") ||
+			strings.Contains(err, "unmatched") ||
+			strings.Contains(err, "refused")) {
+			continue
+		}
+		cleaned = append(cleaned, s)
+	}
+	p.lastRun = cleaned
+	p.lastMu.Unlock()
+	if clearRouteCache && p.cache != nil {
+		p.cache.clearAll()
+		log.Printf("[MULTISITE] cleared route cache after Sky wall clear")
+	}
+}
+
+func skyQuietUntilPath() string {
+	if v := strings.TrimSpace(os.Getenv("SCRAPER_SKY_QUIET_UNTIL")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(os.Getenv("FLIGHT_SKY_QUIET_UNTIL")); v != "" {
+		return v
+	}
+	return "/var/lib/flight-scraper/sky-quiet-until"
+}
+
+// maybeInvalidateAfterSkyWallClear watches the Hold post-clear quiet stamp. When it
+// advances, drop sticky PX siteStats and the route cache so the UI cannot keep
+// showing "blocked" from a prior incomplete scrape.
+func (p *OtaScraperProvider) maybeInvalidateAfterSkyWallClear() {
+	if p == nil {
+		return
+	}
+	raw, err := os.ReadFile(skyQuietUntilPath())
+	if err != nil {
+		return
+	}
+	until, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || until <= 0 {
+		return
+	}
+	p.lastMu.Lock()
+	prev := p.lastClearedQuietMs
+	if until <= prev {
+		p.lastMu.Unlock()
+		return
+	}
+	p.lastClearedQuietMs = until
+	p.lastMu.Unlock()
+	log.Printf("[MULTISITE] sky quiet-until advanced until_ms=%d — invalidate sticky Sky failures", until)
+	p.ClearStickySkyFailures(true)
 }
 
 // otaScrapeHasIncompleteSites is true when any site returned a retriable failure with 0 offers.
@@ -513,6 +634,10 @@ func otaScrapeHasIncompleteSites(sites []otaScraperSiteResult) bool {
 			strings.Contains(err, "perimeterx") ||
 			strings.Contains(err, "captcha") ||
 			strings.Contains(err, "blocked") ||
+			strings.Contains(err, "empty") ||
+			strings.Contains(err, "unmatched") ||
+			strings.Contains(err, "refused") ||
+			strings.Contains(err, "no skyscanner offers") ||
 			strings.Contains(err, "econnreset") ||
 			strings.Contains(err, "navigation") {
 			return true

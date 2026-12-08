@@ -86,6 +86,8 @@ services:
       - flight-scraper
     volumes:
       - ./backend-data:/app/data
+      # Hold PASS writes sky-quiet-until here — API invalidates sticky PX siteStats/cache.
+      - /var/lib/flight-scraper:/var/lib/flight-scraper:ro
     networks:
       - proxy
     expose:
