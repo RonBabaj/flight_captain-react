@@ -61,22 +61,18 @@ jobs:
           echo "Expecting gitSha=$EXPECT_SHA"
           for i in $(seq 1 90); do
             body="$(curl -sf --max-time 15 https://api.fly-fix.com/health || true)"
-            if python3 - "$EXPECT_SHA" "$body" <<'PY'
-import json, sys
-expect = (sys.argv[1] or "").strip().lower()
+            got="$(printf '%s' "$body" | python3 -c 'import json,sys
+d={}
 try:
-    d = json.loads(sys.argv[2] or "{}")
+  d=json.load(sys.stdin)
 except Exception:
-    d = {}
-got = str(d.get("gitSha") or "").strip().lower()
-print(f"got={got or '<none>'}")
-sys.exit(0 if got and (got == expect or expect.startswith(got) or got.startswith(expect[:12])) else 1)
-PY
-            then
-              echo "[$i/90] VPS ship confirmed"
+  pass
+print((d.get("gitSha") or "").strip())')"
+            echo "[$i/90] health gitSha=${got:-<none>}"
+            if [[ -n "$got" && ( "$got" == "$EXPECT_SHA" || "$EXPECT_SHA" == "$got"* || "$got" == "${EXPECT_SHA:0:12}"* ) ]]; then
+              echo "VPS ship confirmed"
               exit 0
             fi
-            echo "[$i/90] not yet"
             sleep 20
           done
           echo "Timed out waiting for VPS pull. Ensure flyfix-pull-main.timer is installed on the VPS."
