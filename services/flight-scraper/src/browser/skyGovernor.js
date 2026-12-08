@@ -615,7 +615,12 @@ async function runGovernedSkyScrape(req, config, scrapeFn) {
           `[flight-scraper] sky governor defer reason=${decision.reason} waitMs=${decision.waitMs || 0}` +
             (cached ? ` serve=${cached.fresh ? 'cached' : 'stale'}` : ' serve=none'),
         );
-        enqueueRefresh(key, req, config);
+        // Do not enqueue refresh for cold_chrome / quiet — a queued goto the instant
+        // quarantine ends burns the first post-restart deep-link into PX (VIE refresh
+        // at 22:14:49Z after 60m soft-touch). Pace/budget refreshes are fine.
+        if (decision.reason !== 'cold_chrome' && decision.reason !== 'quiet') {
+          enqueueRefresh(key, req, config);
+        }
         return deferPayload(decision, cached);
       }
 
