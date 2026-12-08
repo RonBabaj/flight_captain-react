@@ -141,11 +141,11 @@ mark_chrome_restarted() {
   # Do not write sky-quiet-until — quiet skips keepalive soft-touch/park and leaves
   # blank tabs when cold ends (sess_dnfkilbcbszm). Quiet = wall/post-clear/exhaust.
   # Clear sky-last-nav so first post-cold deep-link rewarms (stale <45m idle skipped
-  # rewarm and hit PX — sess_dnflx0c5ad78). Clear sky-home-touched-at so cold
-  # keepalive soft-touch is required again (sess_dnfmpkd869ba never-touched home).
-  rm -f "$(dirname "$RESTARTED_AT")/sky-last-nav" "$(dirname "$RESTARTED_AT")/sky-home-touched-at" 2>/dev/null || true
+  # rewarm and hit PX — sess_dnflx0c5ad78). Clear touched/reloaded so cold soft-touch
+  # + post-cold reload_home are required again (sess_dnfmpkd869ba / sess_dnfn7gj2kydh).
+  rm -f "$(dirname "$RESTARTED_AT")/sky-last-nav" "$(dirname "$RESTARTED_AT")/sky-home-touched-at" "$(dirname "$RESTARTED_AT")/sky-home-reloaded-at" 2>/dev/null || true
   local cold_ms="${FLIGHT_CHROME_COLD_MS:-900000}"
-  log "chrome-restarted-at stamped cold_ms=${cold_ms} (no quiet — keepalive may warm home; cleared sky-last-nav+touched)"
+  log "chrome-restarted-at stamped cold_ms=${cold_ms} (no quiet — keepalive may warm home; cleared sky-last-nav+touched+reloaded)"
 }
 
 run_ensure() {

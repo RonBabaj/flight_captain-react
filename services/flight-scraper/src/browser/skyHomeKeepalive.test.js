@@ -46,6 +46,16 @@ test('decideHomeKeepalive: cold skips CDP park/open; soft-touch only when home p
   assert.equal(home.reason, 'home_present_cold');
 });
 
+test('decideHomeKeepalive: post-cold reload before deep-link (sess_dnfn7gj2kydh)', () => {
+  const d = decideHomeKeepalive(['https://www.skyscanner.fr/'], {
+    needsPostColdReload: true,
+    idleMs: 0,
+    reloadAfterMs: 2_700_000,
+  });
+  assert.equal(d.action, 'reload_home');
+  assert.equal(d.reason, 'home_present_post_cold');
+});
+
 test('decideHomeKeepalive: open home when only listings', () => {
   const d = decideHomeKeepalive([
     'https://www.skyscanner.fr/transport/vols/tlv/mad/261219/261226/',

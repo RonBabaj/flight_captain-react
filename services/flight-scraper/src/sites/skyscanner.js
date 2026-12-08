@@ -722,8 +722,10 @@ async function scrapeSkyscanner(req, config) {
             const {
               softTouchHome,
               homeTouchedSinceChromeRestart,
+              homeReloadedSinceChromeRestart,
             } = require('../browser/skyHomeKeepalive');
             const homeTouched = homeTouchedSinceChromeRestart();
+            const homeReloaded = homeReloadedSinceChromeRestart();
             // After cold Chrome, keepalive should soft-touch home during the cold
             // window. If block memory was stale (file deleted, not zeroed), keepalive
             // skipped and the first deep-link PX'd (sess_dnfmpkd869ba). Refuse once
@@ -736,9 +738,19 @@ async function scrapeSkyscanner(req, config) {
               endedOnWall = false;
               return [];
             }
+            // Soft-touch through cold is not enough — first deep-link still PX'd
+            // (sess_dnfn7gj2kydh) until keepalive does a post-cold bare-home reload.
+            if (forcePostRestartRewarm && !homeReloaded) {
+              emptyReason = 'refused_unreloaded_home';
+              console.log(
+                `[flight-scraper] sky refuse deep-link until keepalive post-cold reload_home sinceRestartMs=${Math.round(sinceRestartMs)} homeTouched=${homeTouched ? 1 : 0}`,
+              );
+              endedOnWall = false;
+              return [];
+            }
             if (idleMs >= rewarmAfter || parked || forcePostRestartRewarm) {
               console.log(
-                `[flight-scraper] sky idle rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter} parked=${parked ? 1 : 0} sinceRestartMs=${Math.round(sinceRestartMs)} forceRestart=${forcePostRestartRewarm ? 1 : 0} homeTouched=${homeTouched ? 1 : 0}`,
+                `[flight-scraper] sky idle rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter} parked=${parked ? 1 : 0} sinceRestartMs=${Math.round(sinceRestartMs)} forceRestart=${forcePostRestartRewarm ? 1 : 0} homeTouched=${homeTouched ? 1 : 0} homeReloaded=${homeReloaded ? 1 : 0}`,
               );
               try {
                 await softTouchHome(page);
