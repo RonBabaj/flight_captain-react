@@ -112,6 +112,11 @@ const IATA_SLUG = {
   MBJ: 'montego-bay-jamaica',
   BKK: 'bangkok-thailand',
   HKT: 'phuket-thailand',
+  // Jeju — bare "cju" IATA fallback lands on an empty/wrong Kiwi SPA path.
+  CJU: 'jeju-south-korea',
+  ICN: 'seoul-south-korea',
+  GMP: 'seoul-south-korea',
+  PUS: 'busan-south-korea',
   TBS: 'tbilisi-georgia',
   BUS: 'batumi-georgia',
   EVN: 'yerevan-armenia',
