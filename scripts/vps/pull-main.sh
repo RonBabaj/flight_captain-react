@@ -26,6 +26,17 @@ REMOTE="$(git rev-parse origin/main)"
 if [[ "$LOCAL" == "$REMOTE" ]]; then
   # Keep stamp fresh for health polls even when already current.
   printf '%s\n' "$LOCAL" >"${STATE_DIR}/git-sha"
+  # Still bounce Hold watch so an older in-memory bash image is not left stale
+  # when this timer fires after an in-place script edit / partial rollout.
+  if [[ -x scripts/vps/px-x11-hold-replay-watch.sh ]]; then
+    pkill -f 'px-x11-hold-replay-watch.sh' 2>/dev/null || true
+    sleep 1
+    mkdir -p "${STATE_DIR}/px-hold-captures"
+    nohup env DISPLAY="${DISPLAY:-:99}" bash scripts/vps/px-x11-hold-replay-watch.sh --poll 30 \
+      >>"${STATE_DIR}/px-hold-captures/x11-replay-watch.log" 2>&1 &
+    disown || true
+    log "already current — restarted px-x11-hold-replay-watch pid=$!"
+  fi
   exit 0
 fi
 
