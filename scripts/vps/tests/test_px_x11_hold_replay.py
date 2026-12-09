@@ -283,6 +283,25 @@ class TestPxX11HoldReplay(unittest.TestCase):
             self.assertIn("search_busy timeout", reason2)
             os.environ.pop("SCRAPER_SEARCH_BUSY_FLAG", None)
 
+    def test_decide_search_busy_gate_allows_hold_on_live_captcha(self):
+        # Deadlock fix: scrape waits for Hold while holding search-busy + captcha-v2.
+        self.assertEqual(
+            self.m.decide_search_busy_gate(busy=False, captcha_up=False),
+            "proceed",
+        )
+        self.assertEqual(
+            self.m.decide_search_busy_gate(busy=False, captcha_up=True),
+            "proceed",
+        )
+        self.assertEqual(
+            self.m.decide_search_busy_gate(busy=True, captcha_up=True),
+            "proceed_busy_with_captcha",
+        )
+        self.assertEqual(
+            self.m.decide_search_busy_gate(busy=True, captcha_up=False),
+            "wait_idle",
+        )
+
     def test_write_sky_quiet_extends_and_never_shortens(self):
         with tempfile.TemporaryDirectory() as td:
             quiet = str(Path(td) / "sky-quiet-until")

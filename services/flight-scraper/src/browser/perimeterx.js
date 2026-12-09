@@ -32,8 +32,8 @@ async function waitForX11HoldClear(page, opts = {}) {
     return { cleared: false, reason: 'x11_hold_off' };
   }
   const timeoutMs = Math.min(
-    Math.max(Number(opts.timeoutMs || 120_000) || 120_000, 15_000),
-    180_000,
+    Math.max(Number(opts.timeoutMs || 180_000) || 180_000, 30_000),
+    240_000,
   );
   const genBefore = Number(opts.genBefore || readWallClearedGen()) || 0;
   const deadline = Date.now() + timeoutMs;

@@ -65,6 +65,17 @@ docker compose ps -a
 if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
   docker exec flight-scraper node scripts/warm-flight-chrome.js || true
 fi
+# Long-running Hold watch loads gate logic from the bash process image — restart
+# so search_busy/captcha fixes apply without a manual SSH bounce.
+if [[ -x scripts/vps/px-x11-hold-replay-watch.sh ]]; then
+  pkill -f 'px-x11-hold-replay-watch.sh' 2>/dev/null || true
+  sleep 1
+  mkdir -p "${STATE_DIR}/px-hold-captures"
+  nohup env DISPLAY="${DISPLAY:-:99}" bash scripts/vps/px-x11-hold-replay-watch.sh --poll 30 \
+    >>"${STATE_DIR}/px-hold-captures/x11-replay-watch.log" 2>&1 &
+  disown || true
+  log "restarted px-x11-hold-replay-watch pid=$!"
+fi
 if [[ -f infra/nginx-proxy-manager/docker-compose.yml ]]; then
   sudo mkdir -p /opt/stacks/nginx-proxy-manager
   sudo cp infra/nginx-proxy-manager/docker-compose.yml /opt/stacks/nginx-proxy-manager/
