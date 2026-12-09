@@ -1,9 +1,76 @@
 'use strict';
 
+const fs = require('fs');
 const { pageLooksBlocked, getBlockState, urlIsCaptchaHardWall } = require('./botWall');
 
 function pxHoldMs() {
   return Math.min(Math.max(Number(process.env.SCRAPER_PX_HOLD_MS || 7200) || 7200, 3000), 16_000);
+}
+
+function x11HoldEnabled() {
+  return String(process.env.SCRAPER_PX_X11_REPLAY || '').trim() === '1';
+}
+
+function readWallClearedGen() {
+  try {
+    const { wallClearedGenPath } = require('./skyGovernor');
+    const raw = fs.readFileSync(wallClearedGenPath(), 'utf8').trim().split(/\s+/)[0];
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * When CDP auto-hold is off but X11 Hold watch is on, wait for the headed
+ * Press&Hold to clear captcha-v2 instead of failing the search in ~4s.
+ * Ron sess_dng9vexwmbe2: Hold PASS ~40s after wall, but scrape already returned blocked.
+ */
+async function waitForX11HoldClear(page, opts = {}) {
+  if (!x11HoldEnabled()) {
+    return { cleared: false, reason: 'x11_hold_off' };
+  }
+  const timeoutMs = Math.min(
+    Math.max(Number(opts.timeoutMs || 120_000) || 120_000, 15_000),
+    180_000,
+  );
+  const genBefore = Number(opts.genBefore || readWallClearedGen()) || 0;
+  const deadline = Date.now() + timeoutMs;
+  console.log(
+    `[flight-scraper] sky PX waiting for X11 Hold clear timeoutMs=${timeoutMs} genBefore=${genBefore}`,
+  );
+  try {
+    await page.bringToFront();
+  } catch {
+    /* ignore */
+  }
+  while (Date.now() < deadline) {
+    let url = '';
+    try {
+      url = page.url();
+    } catch {
+      url = '';
+    }
+    if (url && !urlIsCaptchaHardWall(url)) {
+      return { cleared: true, reason: 'left_captcha', url: String(url).slice(0, 160) };
+    }
+    const gen = readWallClearedGen();
+    if (gen > genBefore) {
+      // Hold script stamps gen then navigates; give the tab a beat.
+      await new Promise((r) => setTimeout(r, 1500));
+      try {
+        url = page.url();
+      } catch {
+        url = '';
+      }
+      if (url && !urlIsCaptchaHardWall(url)) {
+        return { cleared: true, reason: 'wall_cleared_gen', url: String(url).slice(0, 160), gen };
+      }
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return { cleared: false, reason: 'timeout', timeoutMs };
 }
 
 /**
@@ -190,4 +257,7 @@ module.exports = {
   pxHoldMs,
   pxSolveAttempts,
   getBlockState,
+  x11HoldEnabled,
+  readWallClearedGen,
+  waitForX11HoldClear,
 };
