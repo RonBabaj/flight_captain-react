@@ -61,6 +61,27 @@ function formatProviderError(raw: string): string {
     if (wait) return `warming up — next update ~${wait[1]}s`;
     return 'warming up after Chrome restart';
   }
+  // Combined multisite "no offers (kiwi:…; skyscanner: perimeterx…)" — keep
+  // per-site wording instead of labeling the whole chip as bot protection.
+  s = s.replace(/^multisite scraper:\s*/i, '');
+  const noOffers = s.match(/no offers \((.+)\)$/i);
+  if (noOffers) {
+    const inner = noOffers[1]
+      .replace(/skyscanner:/gi, 'Skyscanner')
+      .replace(/kiwi:/gi, 'Kiwi');
+    const parts = inner.split(/\s*;\s*/).map((p) => {
+      const low = p.toLowerCase();
+      if (low.includes('perimeterx') || low.includes('captcha')) {
+        const who = /^skyscanner/i.test(p) ? 'Skyscanner' : /^kiwi/i.test(p) ? 'Kiwi' : '';
+        return who ? `${who}: blocked by bot protection` : 'blocked by bot protection';
+      }
+      if (/no offers|0 offers|empty/i.test(p) || /:\s*0\b/.test(p)) {
+        return p.replace(/:\s*.*/i, ': no offers for this route');
+      }
+      return p.slice(0, 80);
+    });
+    return parts.join(' · ').slice(0, 160);
+  }
   if (lower.includes('perimeterx') || lower.includes('captcha')) {
     return 'blocked by bot protection';
   }
@@ -78,13 +99,8 @@ function formatProviderError(raw: string): string {
   if (lower.includes('site time budget')) return 'timed out';
   if (lower.includes('context deadline')) return 'timed out';
   if (lower.includes('gf2_empty_upstream')) return 'no Google Flights offers for this route';
-  s = s.replace(/^multisite scraper:\s*/i, '');
-  const noOffers = s.match(/no offers \((.+)\)$/i);
-  if (noOffers) {
-    return noOffers[1]
-      .replace(/skyscanner:/gi, 'Skyscanner')
-      .replace(/kiwi:/gi, 'Kiwi')
-      .slice(0, 120);
+  if (/^no offers\b/i.test(s) || /no offers parsed/i.test(s)) {
+    return 'no offers for this route';
   }
   return s.length > 120 ? `${s.slice(0, 117)}…` : s;
 }
@@ -147,6 +163,17 @@ type ProviderChip = {
 function providerChips(stats: ProviderSearchStats[], t: (key: string) => string): ProviderChip[] {
   return stats.map((s) => {
     const label = labelForProvider(s.provider, t);
+    // Prefer per-site lines when present — a top-level multisite error like
+    // "…perimeterx captcha" otherwise collapses to "Kiwi + Skyscanner blocked by
+    // bot protection" even when Kiwi only returned an empty route.
+    if (hasSiteDegradation(s.siteStats)) {
+      return {
+        id: s.provider,
+        label,
+        tone: 'warn',
+        line: summarizeSiteStats(s.siteStats!, t),
+      };
+    }
     if (s.error?.trim()) {
       const detail = formatProviderError(s.error);
       return {
@@ -154,14 +181,6 @@ function providerChips(stats: ProviderSearchStats[], t: (key: string) => string)
         label,
         tone: 'fail',
         line: detail || t('search_source_failed'),
-      };
-    }
-    if (hasSiteDegradation(s.siteStats)) {
-      return {
-        id: s.provider,
-        label,
-        tone: 'warn',
-        line: summarizeSiteStats(s.siteStats!, t),
       };
     }
     if ((s.results ?? 0) > 0) {

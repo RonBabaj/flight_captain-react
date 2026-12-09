@@ -180,6 +180,9 @@ if [[ -d "${PROFILE}/Default" ]]; then
   log "cleared Chrome session restore tabs (cookies kept)"
 fi
 SKY_BOOT_URL="${FLIGHT_CHROME_BOOT_URL:-https://www.skyscanner.fr/}"
+# PerimeterX captcha-v2 paints its Hold widget with WebGL. On Xvfb :99 the GPU
+# blocklist leaves webgl=false and #px-captcha height 0 — Hold then times
+# perfectly but never clears. SwiftShader via ANGLE restores a software WebGL.
 log "Starting Google Chrome on DISPLAY=${DISPLAY} port=${PORT} profile=${PROFILE} boot=${SKY_BOOT_URL}"
 sudo -u "$USER_RUN" env DISPLAY="$DISPLAY" nohup google-chrome-stable \
   --remote-debugging-port="${PORT}" \
@@ -192,6 +195,10 @@ sudo -u "$USER_RUN" env DISPLAY="$DISPLAY" nohup google-chrome-stable \
   --disable-background-networking \
   --disable-features=IsolateOrigins,site-per-process,ServiceWorker,InterestCohortAPI \
   --disable-blink-features=AutomationControlled \
+  --ignore-gpu-blocklist \
+  --enable-webgl \
+  --use-gl=angle \
+  --use-angle=swiftshader-webgl \
   --window-size=1400,900 \
   "${CHROME_PROXY_EXTRA[@]}" \
   "${SKY_BOOT_URL}" \
