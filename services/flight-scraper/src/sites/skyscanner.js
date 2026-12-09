@@ -11,7 +11,14 @@ const {
 } = require('./skyscannerParse');
 const { parseRoundTripHm } = require('../localTime');
 const { pageLooksBlocked, getBlockState, urlIsCaptchaHardWall } = require('../browser/botWall');
-const { recoverSkyCaptcha, trySolvePerimeterX, pxSolveAttempts } = require('../browser/perimeterx');
+const {
+  recoverSkyCaptcha,
+  trySolvePerimeterX,
+  pxSolveAttempts,
+  x11HoldEnabled,
+  readWallClearedGen,
+  waitForX11HoldClear,
+} = require('../browser/perimeterx');
 const { noteSkyscannerBlocked } = require('../warm');
 const { skyTabMatchesSearch } = require('../browser/skyPace');
 const {
@@ -776,13 +783,45 @@ async function scrapeSkyscanner(req, config) {
             const { softTouchHome, homeTouchedSinceChromeRestart } = require('../browser/skyHomeKeepalive');
             const homeTouched = homeTouchedSinceChromeRestart();
             const fromHome = skyUrlIsColdDeepLinkSource(earlyUrl) || parked;
+            // Ron sess_dng9vexwmbe2: ~36m idle + short soft-touch still PX'd on
+            // deep-link. After SCRAPER_SKY_LONG_IDLE_MS, reload home and dwell longer.
+            const longIdleMs = Math.min(
+              Math.max(Number(process.env.SCRAPER_SKY_LONG_IDLE_MS || 900_000) || 900_000, 300_000),
+              3_600_000,
+            );
+            const longIdle = idleMs >= longIdleMs;
             console.log(
-              `[flight-scraper] sky home rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter} parked=${parked ? 1 : 0} sinceRestartMs=${Math.round(sinceRestartMs)} homeTouched=${homeTouched ? 1 : 0} fromHome=${fromHome ? 1 : 0}`,
+              `[flight-scraper] sky home rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter} longIdleMs=${longIdleMs} longIdle=${longIdle ? 1 : 0} parked=${parked ? 1 : 0} sinceRestartMs=${Math.round(sinceRestartMs)} homeTouched=${homeTouched ? 1 : 0} fromHome=${fromHome ? 1 : 0}`,
             );
             skyRoutineStep('step_nav_or_reuse', 'ok', {
-              mode: 'home_rewarm',
+              mode: longIdle ? 'home_rewarm_long_idle' : 'home_rewarm',
               idleMs: Math.round(idleMs),
             });
+            if (longIdle) {
+              try {
+                await page.reload({ waitUntil: 'domcontentloaded', timeout: 25_000 });
+                try {
+                  earlyUrl = page.url();
+                } catch {
+                  earlyUrl = homeUrl;
+                }
+              } catch {
+                try {
+                  await gotoAndSettle(page, homeUrl, config, { networkIdleMs: 2500 });
+                  earlyUrl = page.url();
+                } catch {
+                  /* continue with soft-touch anyway */
+                }
+              }
+              if (urlIsCaptchaHardWall(earlyUrl)) {
+                endedOnWall = true;
+                noteSkyscannerBlocked();
+                noteWallQuiet();
+                emptyReason = 'long_idle_reload_hit_captcha';
+                skyRoutineStep('step_nav_or_reuse', 'fail', { reason: emptyReason });
+                return [];
+              }
+            }
             try {
               await softTouchHome(page);
               await page.mouse.move(420 + Math.random() * 200, 280 + Math.random() * 120);
@@ -791,9 +830,12 @@ async function scrapeSkyscanner(req, config) {
               /* ignore */
             }
             await humanSkyPause(page);
-            await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 2000)));
+            const dwellMs = longIdle
+              ? 8000 + Math.floor(Math.random() * 7000)
+              : 2500 + Math.floor(Math.random() * 2000);
+            await new Promise((r) => setTimeout(r, dwellMs));
             console.log(
-              `[flight-scraper] sky deep-link from home tab url=${String(earlyUrl).slice(0, 80)}`,
+              `[flight-scraper] sky deep-link from home tab url=${String(earlyUrl).slice(0, 80)} dwellMs=${dwellMs}`,
             );
           }
           try {
@@ -880,14 +922,73 @@ async function scrapeSkyscanner(req, config) {
             }
             return { ok: true, soft: recovered.soft };
           }
-          // Auto-hold off: NEVER leaveCaptchaForSearch — that navigates off captcha-v2 and
-          // the tab then gets closed, destroying the VNC Press&Hold surface (#280 follow-up).
+          // Auto-hold off + X11 Hold on: wait for the headed watch to clear the wall
+          // (sess_dng9vexwmbe2 Hold PASS ~40s later while scrape had already failed).
+          // Do NOT leaveCaptchaForSearch while waiting — that destroys the Hold surface.
           if (urlIsCaptchaHardWall(page.url()) && !autoHold) {
-            console.log('[flight-scraper] sky PX — staying on captcha-v2 for VNC (auto-hold off)');
             try {
               await page.bringToFront();
             } catch {
               /* ignore */
+            }
+            if (x11HoldEnabled() && !overSkyBudget()) {
+              const remainMs = Math.max(0, skyBudgetMs(config) - (Date.now() - scrapeStarted));
+              const waitMs = Math.min(
+                Math.max(
+                  Number(process.env.SCRAPER_PX_X11_WAIT_MS || 120_000) || 120_000,
+                  30_000,
+                ),
+                Math.max(remainMs - 15_000, 30_000),
+                150_000,
+              );
+              skyRoutineStep('step_scrape', 'ok', { phase: 'wait_x11_hold', waitMs });
+              const genBefore = readWallClearedGen();
+              const waited = await waitForX11HoldClear(page, { timeoutMs: waitMs, genBefore });
+              if (waited.cleared) {
+                console.log(
+                  `[flight-scraper] sky PX X11 Hold cleared reason=${waited.reason} url=${String(waited.url || '').slice(0, 100)}`,
+                );
+                skyRoutineStep('step_scrape', 'ok', {
+                  phase: 'x11_hold_cleared',
+                  reason: waited.reason,
+                });
+                try {
+                  const { softTouchHome } = require('../browser/skyHomeKeepalive');
+                  const { isSkyBareHomeUrl } = require('../browser/session');
+                  let cur = '';
+                  try {
+                    cur = page.url();
+                  } catch {
+                    cur = '';
+                  }
+                  if (isSkyBareHomeUrl(cur)) {
+                    await softTouchHome(page);
+                    await humanSkyPause(page);
+                  }
+                } catch {
+                  /* best-effort */
+                }
+                await resumeDatedSearch();
+                if (!(await cardsReady()) && !overSkyBudget()) {
+                  await waitForSkyCards(page, config, { afterPx: true });
+                }
+                if (await cardsReady()) {
+                  endedOnWall = false;
+                  return { ok: true };
+                }
+                // Cleared but no cards yet — caller may still scrape JSON/DOM.
+                endedOnWall = false;
+                return { ok: true };
+              }
+              console.log(
+                `[flight-scraper] sky PX X11 Hold wait failed reason=${waited.reason}`,
+              );
+              skyRoutineStep('step_scrape', 'fail', {
+                phase: 'wait_x11_hold',
+                reason: waited.reason,
+              });
+            } else {
+              console.log('[flight-scraper] sky PX — staying on captcha-v2 for VNC (auto-hold off)');
             }
             endedOnWall = true;
             noteSkyscannerBlocked();
