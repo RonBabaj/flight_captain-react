@@ -1517,7 +1517,18 @@ def run_once(args) -> int:
 
     events = parse_sanitized(sanitized)
     plan = build_plan(events)
-    Path(args.plan_out).write_text(json.dumps(plan, indent=2), encoding="utf-8")
+    # Prefer captures dir — writing under /tmp fails when fs.protected_regular=2 and an
+    # older world-writable sticky file is owned by another uid (watch runs as root).
+    plan_path = Path(args.plan_out)
+    try:
+        plan_path.parent.mkdir(parents=True, exist_ok=True)
+        plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+    except OSError as err:
+        fallback = Path(DEFAULT_CAPTURE_DIR) / "xi2-replay-plan-dt.json"
+        log(f"plan_out write failed path={plan_path} err={err}; fallback={fallback}")
+        fallback.parent.mkdir(parents=True, exist_ok=True)
+        fallback.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+        args.plan_out = str(fallback)
 
     display = args.display
     flight_windows = _xdotool_window_snapshot(display)
@@ -1772,7 +1783,13 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Δt-faithful X11 PX Hold replay (default-off)")
     ap.add_argument("--sanitized", default=os.environ.get("SCRAPER_PX_X11_CAPTURE", DEFAULT_SANITIZED))
     ap.add_argument("--sidecar", default=DEFAULT_SIDECAR)
-    ap.add_argument("--plan-out", default="/tmp/xi2-replay-plan-dt.json")
+    ap.add_argument(
+        "--plan-out",
+        default=os.environ.get(
+            "SCRAPER_PX_X11_PLAN_OUT",
+            f"{DEFAULT_CAPTURE_DIR}/xi2-replay-plan-dt.json",
+        ),
+    )
     ap.add_argument("--state", default=os.environ.get("SCRAPER_PX_X11_STATE", DEFAULT_STATE))
     ap.add_argument(
         "--lock",

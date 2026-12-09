@@ -179,12 +179,16 @@ PY
     extra+=(--force-trial)
   fi
 
-  log "INVOKING replay force_trial=$FORCE_TRIAL"
+  # Never use /tmp for plan-out: fs.protected_regular blocks root writing a
+  # leftover sticky-dir file owned by another uid (broke mid-scrape Hold clears).
+  PLAN_OUT="${SCRAPER_PX_X11_PLAN_OUT:-/var/lib/flight-scraper/px-hold-captures/xi2-replay-plan-dt.json}"
+  rm -f /tmp/xi2-replay-plan-dt.json 2>/dev/null || true
+  log "INVOKING replay force_trial=$FORCE_TRIAL plan_out=$PLAN_OUT"
   set +e
   if [[ ${#extra[@]} -gt 0 ]]; then
-    python3 "$SCRIPT" --cdp "$CDP" "${extra[@]}" 2>&1 | tee -a "$LOG"
+    python3 "$SCRIPT" --cdp "$CDP" --plan-out "$PLAN_OUT" "${extra[@]}" 2>&1 | tee -a "$LOG"
   else
-    python3 "$SCRIPT" --cdp "$CDP" 2>&1 | tee -a "$LOG"
+    python3 "$SCRIPT" --cdp "$CDP" --plan-out "$PLAN_OUT" 2>&1 | tee -a "$LOG"
   fi
   rc=${PIPESTATUS[0]}
   set -e
