@@ -444,13 +444,14 @@ async function humanSkyPause(page) {
 function skyBudgetMs(config) {
   // Prefer siteMaxMs from scrapeBudget — Math.min(envDefault, siteMaxMs) used to clamp a
   // 240s PX-cooldown budget back down to the 150s env default, racing cards that hydrate later.
+  // Room for X11 Hold (attempt + retry can take ~2–3 min) after deep-link.
   const fallback = Math.min(
-    Math.max(Number(process.env.SCRAPER_SKY_MAX_MS || 260_000) || 260_000, 45_000),
-    300_000,
+    Math.max(Number(process.env.SCRAPER_SKY_MAX_MS || 300_000) || 300_000, 45_000),
+    360_000,
   );
   const cap = Number(config?.siteMaxMs);
   if (Number.isFinite(cap) && cap > 0) {
-    return Math.min(Math.max(cap, 45_000), 300_000);
+    return Math.min(Math.max(cap, 45_000), 360_000);
   }
   return fallback;
 }
@@ -932,14 +933,17 @@ async function scrapeSkyscanner(req, config) {
               /* ignore */
             }
             if (x11HoldEnabled() && !overSkyBudget()) {
+              // Hold sometimes needs 2–3 minutes (proof #01 waited 120s and timed
+              // out; X11 PASS landed ~150s after the wall). Prefer most of the
+              // remaining sky budget over a short fixed cap.
               const remainMs = Math.max(0, skyBudgetMs(config) - (Date.now() - scrapeStarted));
               const waitMs = Math.min(
                 Math.max(
-                  Number(process.env.SCRAPER_PX_X11_WAIT_MS || 120_000) || 120_000,
-                  30_000,
+                  Number(process.env.SCRAPER_PX_X11_WAIT_MS || 180_000) || 180_000,
+                  60_000,
                 ),
-                Math.max(remainMs - 15_000, 30_000),
-                150_000,
+                Math.max(remainMs - 20_000, 60_000),
+                220_000,
               );
               skyRoutineStep('step_scrape', 'ok', { phase: 'wait_x11_hold', waitMs });
               const genBefore = readWallClearedGen();

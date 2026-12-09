@@ -842,6 +842,21 @@ def wait_for_search_idle(timeout_s: float | None = None, poll_s: float = 2.0) ->
     return False, f"search_busy timeout after {timeout_s}s"
 
 
+def decide_search_busy_gate(*, busy: bool, captcha_up: bool) -> str:
+    """
+    Whether Hold may inject while flight-scraper holds search-busy.
+
+    - idle → proceed
+    - busy + live captcha-v2 → proceed (scrape is waiting for this Hold)
+    - busy + no captcha → wait_idle (avoid racing Kiwi/Sky CDP without a wall)
+    """
+    if not busy:
+        return "proceed"
+    if captcha_up:
+        return "proceed_busy_with_captcha"
+    return "wait_idle"
+
+
 def list_cdp_pages(cdp_base: str) -> list[dict]:
     url = cdp_base.rstrip("/") + "/json/list"
     with urllib.request.urlopen(url, timeout=5) as resp:
@@ -1557,12 +1572,26 @@ def run_once(args) -> int:
                 rc = 3
                 break
 
-            # Do not inject while flight-scraper holds CDP — abort without burning this try.
-            idle_ok, idle_reason = wait_for_search_idle()
-            if not idle_ok:
-                log(f"ABORT {idle_reason}")
-                rc = 4
-                break
+            # Captcha-v2 already on screen: inject even while search-busy.
+            # Scrape holds the busy flag specifically to wait for this Hold
+            # (waitForX11HoldClear). Waiting for idle here deadlocks — Hold never
+            # starts until the scrape gives up. Historical Kiwi race (2026-12-05)
+            # only applies when we would inject without a live captcha wall.
+            up_probe, _caps_probe = wall_still_up(cdp, wall_uuid)
+            busy_gate = decide_search_busy_gate(
+                busy=is_search_busy(), captcha_up=up_probe
+            )
+            if busy_gate == "proceed_busy_with_captcha":
+                log(
+                    "search_busy_with_captcha — injecting while scrape waits for Hold "
+                    f"uuid={wall_uuid}"
+                )
+            elif busy_gate == "wait_idle":
+                idle_ok, idle_reason = wait_for_search_idle()
+                if not idle_ok:
+                    log(f"ABORT {idle_reason}")
+                    rc = 4
+                    break
 
             up, caps_now = wall_still_up(cdp, wall_uuid)
             if not up:

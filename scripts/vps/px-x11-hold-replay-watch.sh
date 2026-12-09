@@ -107,16 +107,15 @@ while true; do
   # Pre-check state so we do not spam INVOKING every poll after fail/cap.
   STATE_JSON="${SCRAPER_PX_X11_STATE:-/var/lib/flight-scraper/px-hold-captures/x11-replay-state.json}"
   BUSY_FLAG="${SCRAPER_SEARCH_BUSY_FLAG:-/var/lib/flight-scraper/search-busy}"
+  # Do NOT skip for search_busy here. NATURAL_WALL means captcha-v2 is up; the
+  # scrape holds search-busy while waitForX11HoldClear polls for this Hold.
+  # Skipping created a deadlock (proof #01: skip search_busy for ~2.5m, Hold
+  # only started after the scrape timed out and dropped the busy flag).
   skip_reason=$(
     STATE_JSON="$STATE_JSON" WALL_UUID="$uuid" BUSY_FLAG="$BUSY_FLAG" SCRIPT="$SCRIPT" python3 - <<'PY'
 import importlib.util
 import os
 from pathlib import Path
-
-busy = Path(os.environ.get("BUSY_FLAG") or "/var/lib/flight-scraper/search-busy")
-if busy.is_file():
-    print("search_busy")
-    raise SystemExit(0)
 
 script = os.environ.get("SCRIPT") or ""
 state_path = os.environ.get("STATE_JSON") or ""
