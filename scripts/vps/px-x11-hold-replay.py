@@ -1171,44 +1171,61 @@ def focus_flight_chrome(display: str, wid: str | None = None) -> str | None:
 
 
 def fetch_px_captcha_box(cdp_base: str) -> dict | None:
-    """Best-effort viewport box via host node+playwright in flight-scraper, else None."""
+    """Best-effort viewport box via lightweight CDP WebSocket — never Playwright.
+
+    connectOverCDP + bringToFront stretched Hold Δt and poisoned PX (WebGL painted,
+    perfect gold timing, still uncleared until the peek was skipped). Host node +
+    Runtime.evaluate matches captcha_document_focus.
+    """
+    caps = find_captcha_tabs(cdp_base)
+    if len(caps) != 1:
+        return None
+    ws_url = caps[0].get("webSocketDebuggerUrl") or ""
+    if not ws_url:
+        return None
     script = r"""
-const pw=require("playwright");
-(async()=>{
-  const b=await pw.chromium.connectOverCDP(process.env.CDP_URL);
-  const p=b.contexts().flatMap(c=>c.pages()).find(x=>(x.url()||"").includes("captcha-v2"));
-  if(!p){ console.log(JSON.stringify({ok:false})); await b.close(); return; }
-  await p.bringToFront().catch(()=>{});
-  const box=await p.evaluate(()=>{
-    const el=document.getElementById("px-captcha");
-    if(!el) return null;
-    const r=el.getBoundingClientRect();
-    return {x:r.x,y:r.y,w:r.width,h:r.height};
-  });
-  console.log(JSON.stringify({ok:true,url:p.url(),box}));
-  await b.close();
-})().catch(e=>{ console.log(JSON.stringify({ok:false,err:String(e)})); process.exit(0); });
+const wsUrl = process.env.WS_URL;
+const ws = new WebSocket(wsUrl);
+const timer = setTimeout(() => { console.log(JSON.stringify({ok:false,err:"timeout"})); try{ws.close();}catch{}; process.exit(0); }, 8000);
+ws.onopen = () => {
+  ws.send(JSON.stringify({
+    id:2,
+    method:"Runtime.evaluate",
+    params:{
+      expression:"(()=>{const el=document.getElementById('px-captcha'); if(!el) return null; const r=el.getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height};})()",
+      returnByValue:true
+    }
+  }));
+};
+ws.onmessage = (ev) => {
+  try {
+    const msg = JSON.parse(ev.data);
+    if (msg.id !== 2) return;
+    clearTimeout(timer);
+    const box = msg.result && msg.result.result && msg.result.result.value;
+    console.log(JSON.stringify({ok:!!box, box}));
+  } catch (e) {
+    console.log(JSON.stringify({ok:false,err:String(e)}));
+  }
+  try { ws.close(); } catch {}
+  process.exit(0);
+};
+ws.onerror = (e) => {
+  clearTimeout(timer);
+  console.log(JSON.stringify({ok:false,err:String(e && e.message || e)}));
+  process.exit(0);
+};
 """
-    # Prefer docker gateway 9224 from inside container.
-    cdp = os.environ.get("SCRAPER_PX_X11_REPLAY_CDP_DOCKER", "http://172.16.2.1:9224")
+    env = os.environ.copy()
+    env["WS_URL"] = ws_url
     try:
         proc = subprocess.run(
-            [
-                "docker",
-                "exec",
-                "-e",
-                f"CDP_URL={cdp}",
-                "-w",
-                "/app",
-                "flight-scraper",
-                "node",
-                "-e",
-                script,
-            ],
+            ["node", "-e", script],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=12,
             check=False,
+            env=env,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as err:
         log(f"geometry CDP peek skipped: {err}")
