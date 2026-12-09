@@ -761,11 +761,10 @@ async function scrapeSkyscanner(req, config) {
               endedOnWall = false;
               return [];
             }
-            // Long idle (hours) then first deep-link re-arms PX every time in prod.
-            // Soft-rewarm the home tab before goto (scroll + longer human pause).
-            // Also force rewarm after Chrome restart: sky-last-nav can still be <45m
-            // from a pre-restart goto, so the idle threshold alone skips rewarm and
-            // the first post-cold deep-link hits PX (sess_dnflx0c5ad78 / TLV-PRG).
+            // Always soft-rewarm before deep-link from home. The fixed search
+            // POST restores clean home, so every new-route search deep-links —
+            // skipping rewarm when idleMs < SCRAPER_SKY_IDLE_REWARM_MS re-armed
+            // PX on sess_dng6y4ue80f0 (routine ok, scrape wall).
             const lastNav = loadLastSkyNavAt();
             const idleMs = lastNav ? Date.now() - lastNav : Number.POSITIVE_INFINITY;
             const rewarmAfter = Math.min(
@@ -776,20 +775,23 @@ async function scrapeSkyscanner(req, config) {
             const sinceRestartMs = restartedAt ? Date.now() - restartedAt : Number.POSITIVE_INFINITY;
             const { softTouchHome, homeTouchedSinceChromeRestart } = require('../browser/skyHomeKeepalive');
             const homeTouched = homeTouchedSinceChromeRestart();
-            if (idleMs >= rewarmAfter || parked) {
-              console.log(
-                `[flight-scraper] sky idle rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter} parked=${parked ? 1 : 0} sinceRestartMs=${Math.round(sinceRestartMs)} homeTouched=${homeTouched ? 1 : 0}`,
-              );
-              try {
-                await softTouchHome(page);
-                await page.mouse.move(420 + Math.random() * 200, 280 + Math.random() * 120);
-                await page.evaluate(() => window.scrollBy(0, 180 + Math.floor(Math.random() * 220)));
-              } catch {
-                /* ignore */
-              }
-              await humanSkyPause(page);
-              await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 2000)));
+            const fromHome = skyUrlIsColdDeepLinkSource(earlyUrl) || parked;
+            console.log(
+              `[flight-scraper] sky home rewarm before deep-link idleMs=${Math.round(idleMs)} threshold=${rewarmAfter} parked=${parked ? 1 : 0} sinceRestartMs=${Math.round(sinceRestartMs)} homeTouched=${homeTouched ? 1 : 0} fromHome=${fromHome ? 1 : 0}`,
+            );
+            skyRoutineStep('step_nav_or_reuse', 'ok', {
+              mode: 'home_rewarm',
+              idleMs: Math.round(idleMs),
+            });
+            try {
+              await softTouchHome(page);
+              await page.mouse.move(420 + Math.random() * 200, 280 + Math.random() * 120);
+              await page.evaluate(() => window.scrollBy(0, 180 + Math.floor(Math.random() * 220)));
+            } catch {
+              /* ignore */
             }
+            await humanSkyPause(page);
+            await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 2000)));
             console.log(
               `[flight-scraper] sky deep-link from home tab url=${String(earlyUrl).slice(0, 80)}`,
             );
