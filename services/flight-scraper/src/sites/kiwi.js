@@ -53,7 +53,7 @@ function kiwiPathLooksCorrect(href, req) {
 
 async function clearKiwiSpaState(page) {
   try {
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
       try {
         localStorage.clear();
       } catch {
@@ -64,10 +64,42 @@ async function clearKiwiSpaState(page) {
       } catch {
         /* ignore */
       }
+      // In-memory SPA route state survives storage clears; wipe IDB when present.
+      try {
+        if (indexedDB && indexedDB.databases) {
+          const dbs = await indexedDB.databases();
+          await Promise.all(
+            (dbs || []).map(
+              (db) =>
+                new Promise((resolve) => {
+                  if (!db || !db.name) return resolve();
+                  const req = indexedDB.deleteDatabase(db.name);
+                  req.onsuccess = req.onerror = req.onblocked = () => resolve();
+                }),
+            ),
+          );
+        }
+      } catch {
+        /* ignore */
+      }
     });
   } catch {
     /* ignore */
   }
+}
+
+/** Kill sticky Kiwi React route state left by a prior destination on shared CDP. */
+async function resetKiwiDocument(page, config) {
+  await clearKiwiSpaState(page);
+  try {
+    await page.goto('about:blank', {
+      waitUntil: 'domcontentloaded',
+      timeout: Math.min(15000, config.navigationTimeoutMs || 30000),
+    });
+  } catch {
+    /* ignore */
+  }
+  await clearKiwiSpaState(page);
 }
 
 async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
@@ -80,21 +112,23 @@ async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
     candidates.push(url.replace(/czechia/gi, 'czech-republic'));
   }
 
-  await clearKiwiSpaState(page);
+  await resetKiwiDocument(page, config);
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
     if (i > 0) {
-      await clearKiwiSpaState(page);
+      await resetKiwiDocument(page, config);
     }
     await gotoAndSettle(page, candidate, config, { ready: opts.ready });
     if (kiwiPathLooksCorrect(page.url(), req) || /\/search\/results\//i.test(page.url())) {
       return page.url();
     }
   }
-  // Hard reload of primary URL once more (short settle).
+  // Hard reload after a blank reset — prior destination (e.g. MAD) was surviving
+  // localStorage-only clears and rewriting TLV→CJU into destination=madrid-spain.
   try {
+    await resetKiwiDocument(page, config);
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs });
-    await page.waitForTimeout(Math.min(1500, config.settleMs || 1500));
+    await page.waitForTimeout(Math.min(2000, config.settleMs || 2000));
   } catch {
     /* ignore */
   }
@@ -115,8 +149,8 @@ async function scrapeKiwi(req, config) {
     return await runWithRetries(config.headless, 'kiwi', async () => {
       const offers = await withPage(config.headless, async (page) => {
       // Do NOT warmHomepage on shared CDP — it sticks origin/destination in SPA state
-      // and redirects dated /search/results/ URLs to the wrong city (e.g. Athens).
-      await clearKiwiSpaState(page);
+      // and redirects dated /search/results/ URLs to the wrong city (e.g. Athens / Madrid).
+      await resetKiwiDocument(page, config);
 
       const captured = attachJsonCapture(page, /skypicker|kiwi\.com|graphql|search|itinerar|booking-api/i);
       const fromCaptured = () => {
