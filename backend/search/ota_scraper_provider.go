@@ -495,6 +495,56 @@ func (p *OtaScraperProvider) searchSingle(ctx context.Context, req SearchRequest
 			s.Site, len(s.Offers), s.DurationMs, truncateStr(s.Error, 160))
 	}
 	log.Printf("[MULTISITE] cacheHit=false results=%d sites=%d", len(results), len(parsed.Sites))
+
+	// Sky governor may return queued/paced/quiet with 0 offers while a background
+	// refresh is scheduled. Session COMPLETE used to freeze that snapshot — Ron's
+	// long-idle proof then showed sky=0 even though the refresh later wrote a live
+	// trace with offers. Wait for the deferral window and re-POST once so the
+	// session includes the refreshed Sky payload.
+	if waitMs, ok := skyGovernorDeferralWaitMs(parsed.Sites); ok {
+		wait := time.Duration(waitMs)*time.Millisecond + 25*time.Second
+		if wait < 30*time.Second {
+			wait = 30 * time.Second
+		}
+		if wait > 4*time.Minute {
+			wait = 4 * time.Minute
+		}
+		// Leave headroom for the retry scrape inside the multisite soft deadline.
+		if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
+			remaining := time.Until(deadline)
+			maxWait := remaining - 150*time.Second
+			if maxWait < 15*time.Second {
+				log.Printf("[MULTISITE] sky deferral skipped — only %s left on soft deadline", remaining.Round(time.Second))
+				wait = 0
+			} else if wait > maxWait {
+				wait = maxWait
+			}
+		}
+		if wait > 0 {
+			log.Printf("[MULTISITE] sky governor deferral — waiting %s then retry scrape", wait.Round(time.Second))
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+			retryParsed, retryErr := p.postScrape(ctx, body)
+			if retryErr != nil {
+				log.Printf("[MULTISITE] sky deferral retry error: %v — keeping first payload", retryErr)
+			} else {
+				parsed = *retryParsed
+				p.setLastSiteStats(siteStatsFromScrapeResults(parsed.Sites))
+				results = flattenOtaScraperResponse(parsed, req)
+				for _, s := range parsed.Sites {
+					log.Printf("[MULTISITE] retry site=%s offers=%d durationMs=%d err=%s status=%s",
+						s.Site, len(s.Offers), s.DurationMs, truncateStr(s.Error, 120), s.Status)
+				}
+				log.Printf("[MULTISITE] deferral retry results=%d sites=%d", len(results), len(parsed.Sites))
+			}
+		}
+	}
+
 	if len(results) == 0 {
 		var errs []string
 		for _, s := range parsed.Sites {
@@ -523,6 +573,57 @@ func (p *OtaScraperProvider) searchSingle(ctx context.Context, req SearchRequest
 		}
 	}
 	return results, nil
+}
+
+// skyGovernorDeferralWaitMs is the max waitMs among Sky sites that deferred with 0 offers.
+func skyGovernorDeferralWaitMs(sites []otaScraperSiteResult) (int64, bool) {
+	var maxWait int64
+	found := false
+	for _, s := range sites {
+		site := strings.ToLower(strings.TrimSpace(s.Site))
+		if site != "skyscanner" && site != "sky" {
+			continue
+		}
+		if len(s.Offers) > 0 {
+			continue
+		}
+		status := strings.ToLower(strings.TrimSpace(s.Status))
+		if status != "paced" && status != "queued" && status != "quiet" && status != "cold_chrome" {
+			continue
+		}
+		found = true
+		if s.WaitMs > maxWait {
+			maxWait = s.WaitMs
+		}
+	}
+	return maxWait, found
+}
+
+// postScrape issues one /v1/search call and returns the parsed body.
+func (p *OtaScraperProvider) postScrape(ctx context.Context, body otaScraperSearchRequest) (*otaScraperSearchResponse, error) {
+	payload, _ := json.Marshal(body)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/v1/search", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if p.token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+p.token)
+	}
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("multisite scraper request: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("multisite scraper status %d: %s", resp.StatusCode, truncateStr(string(raw), 200))
+	}
+	var parsed otaScraperSearchResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("multisite scraper parse: %w", err)
+	}
+	return &parsed, nil
 }
 
 // markSiteStatsCacheHit copies stats and marks each as a cache hit for UI notes.

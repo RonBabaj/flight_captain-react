@@ -61,6 +61,28 @@ func TestOtaScrapeHasIncompleteSites_governorDeferral(t *testing.T) {
 	}
 }
 
+func TestSkyGovernorDeferralWaitMs(t *testing.T) {
+	wait, ok := skyGovernorDeferralWaitMs([]otaScraperSiteResult{
+		{Site: "kiwi", Offers: []map[string]interface{}{{"id": "k"}}},
+		{Site: "skyscanner", Status: "queued", WaitMs: 45000},
+	})
+	if !ok || wait != 45000 {
+		t.Fatalf("queued sky: ok=%v wait=%d", ok, wait)
+	}
+	_, ok = skyGovernorDeferralWaitMs([]otaScraperSiteResult{
+		{Site: "skyscanner", Offers: []map[string]interface{}{{"id": "s"}}, Status: "live"},
+	})
+	if ok {
+		t.Fatal("live sky with offers must not defer")
+	}
+	_, ok = skyGovernorDeferralWaitMs([]otaScraperSiteResult{
+		{Site: "skyscanner", Status: "error", Error: "perimeterx"},
+	})
+	if ok {
+		t.Fatal("PX error is not a governor deferral")
+	}
+}
+
 func TestOtaScrapeHasIncompleteSites_emptyUnmatched(t *testing.T) {
 	incomplete := otaScrapeHasIncompleteSites([]otaScraperSiteResult{
 		{Site: "kiwi", Offers: []map[string]interface{}{{"id": "k"}}},

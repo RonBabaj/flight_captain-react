@@ -1175,7 +1175,8 @@ func finalizeSearchSession(
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	// Multisite soft timeout can reach 12m (serial Sky→Kiwi + Sky governor deferral retry).
+	ctx, cancel := context.WithTimeout(context.Background(), 14*time.Minute)
 	defer cancel()
 	started := time.Now()
 	log.Printf("[SEARCH] finalize start session=%s", sessionID)
