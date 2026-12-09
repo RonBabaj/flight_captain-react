@@ -19,6 +19,11 @@ const {
   recordSkyNavigation,
   noteWallQuiet,
 } = require('../browser/skyGovernor');
+const {
+  beginSkySearchTrace,
+  endSkySearchTrace,
+  skyRoutineStep,
+} = require('../browser/skySearchRoutine');
 
 /** Locale path segment after /transport/ for each Skyscanner TLD. */
 const FLIGHTS_PATH_BY_HOST = {
@@ -543,7 +548,17 @@ async function scrapeSkyscanner(req, config) {
     let emptyReason = '';
     let captureDiag = { payloads: 0, jsonOffers: 0, domRows: 0 };
     const homeUrl = `https://${preferFr}/`;
-    const offers = await withPage(
+    beginSkySearchTrace({
+      origin: req.origin,
+      destination: req.destination,
+      departDate: req.departDate,
+      returnDate: req.returnDate,
+      targetUrl: url,
+      sessionId: req.sessionId || req.searchId || '',
+    });
+    let offers = [];
+    try {
+    offers = await withPage(
       config.headless,
       async (page) => {
         // Already on captcha-v2 with auto-hold off: do NOT goto search.
@@ -560,6 +575,10 @@ async function scrapeSkyscanner(req, config) {
           `[flight-scraper] sky tab start url=${String(earlyUrl).slice(0, 140)} target=${String(url).slice(0, 100)}`,
         );
         if (!autoHoldEarly && urlIsCaptchaHardWall(earlyUrl)) {
+          skyRoutineStep('pre_no_wall', 'fail', {
+            url: String(earlyUrl).slice(0, 120),
+            reason: 'already_captcha',
+          });
           console.log(
             '[flight-scraper] sky already on captcha-v2 — fail fast, no new navigation (anti-rearm)',
           );
@@ -573,6 +592,7 @@ async function scrapeSkyscanner(req, config) {
           noteWallQuiet();
           return [];
         }
+        skyRoutineStep('pre_no_wall', 'ok', { url: String(earlyUrl).slice(0, 120) });
 
         // Park without a separate nav acquire — caller holds one acquireSkyNav for
         // park→home then deep-link (two gotos, one governor token).
@@ -619,6 +639,11 @@ async function scrapeSkyscanner(req, config) {
         // Re-goto of a warm results URL was a mid-scrape PX re-arm trigger (burst searches).
         const skipGoto = skyTabMatchesSearch(earlyUrl, url);
         if (skipGoto) {
+          skyRoutineStep('pre_governor_or_reuse', 'ok', { mode: 'reuse_listing_no_nav' });
+          skyRoutineStep('step_nav_or_reuse', 'ok', {
+            mode: 'reuse',
+            url: String(earlyUrl).slice(0, 120),
+          });
           console.log(
             `[flight-scraper] sky reuse listing without goto url=${String(earlyUrl).slice(0, 120)}`,
           );
@@ -642,6 +667,7 @@ async function scrapeSkyscanner(req, config) {
           // clears the block file.
           if (isSkyscannerBlocked()) {
             emptyReason = 'refused_sky_block_until';
+            skyRoutineStep('pre_governor_or_reuse', 'fail', { reason: emptyReason });
             console.log(
               '[flight-scraper] sky refuse deep-link while sky-block-until active — wait Hold clear',
             );
@@ -655,6 +681,10 @@ async function scrapeSkyscanner(req, config) {
             const waitMs = chromePostRestartRemainingMs();
             if (waitMs > 0) {
               emptyReason = 'refused_post_restart_quarantine';
+              skyRoutineStep('pre_governor_or_reuse', 'fail', {
+                reason: emptyReason,
+                waitMs,
+              });
               console.log(
                 `[flight-scraper] sky refuse CDP goto during post-restart quarantine waitMs=${waitMs} windowMs=${postRestartQuarantineMs()}`,
               );
@@ -667,12 +697,17 @@ async function scrapeSkyscanner(req, config) {
           const nav = await acquireSkyNav('sky');
           if (!nav.allowed) {
             emptyReason = `refused_goto_${nav.reason || 'gated'}`;
+            skyRoutineStep('pre_governor_or_reuse', 'fail', {
+              reason: nav.reason || 'gated',
+              waitMs: nav.waitMs,
+            });
             console.log(
               `[flight-scraper] sky goto denied by governor reason=${nav.reason} waitMs=${nav.waitMs}`,
             );
             endedOnWall = false;
             return [];
           }
+          skyRoutineStep('pre_governor_or_reuse', 'ok', { mode: 'nav_acquired' });
           // Mismatched listing or about:blank: park to home first (never deep-link
           // search from blank — sess_dnegv4obx5q4; never cross-route from listing —
           // sess_dnetv50sr2ly). sess_dnfa4frd07rn had only stale MAD/ATH tabs after
@@ -680,6 +715,11 @@ async function scrapeSkyscanner(req, config) {
           let parked = false;
           let parkedFromBlank = false;
           if (isHealthySkyResultsUrl(earlyUrl)) {
+            // Prefetch close should have removed mismatches; park is a guarded fallback.
+            skyRoutineStep('step_nav_or_reuse', 'deviate', {
+              mode: 'unexpected_listing_after_pre_close',
+              url: String(earlyUrl).slice(0, 120),
+            });
             if (!(await parkToHome('mismatched_listing'))) {
               recordSkyNavigation();
               endedOnWall = endedOnWall || emptyReason === 'park_home_hit_captcha';
@@ -687,6 +727,9 @@ async function scrapeSkyscanner(req, config) {
             }
             parked = true;
           } else if (!earlyUrl || /^about:blank$/i.test(earlyUrl)) {
+            skyRoutineStep('step_nav_or_reuse', 'deviate', {
+              mode: 'about_blank_after_pick',
+            });
             if (!(await parkToHome('about_blank'))) {
               recordSkyNavigation();
               endedOnWall = endedOnWall || emptyReason === 'park_home_hit_captcha';
@@ -699,6 +742,7 @@ async function scrapeSkyscanner(req, config) {
             const coldMs = chromeColdRemainingMs();
             if (coldMs > 0 || chromeRecentlyRestarted()) {
               emptyReason = 'refused_cold_chrome';
+              skyRoutineStep('step_nav_or_reuse', 'fail', { reason: emptyReason, coldMs });
               console.log(
                 `[flight-scraper] sky refuse cold deep-link from blank/home (coldMs=${coldMs}) url=${String(earlyUrl).slice(0, 80)}`,
               );
@@ -710,6 +754,7 @@ async function scrapeSkyscanner(req, config) {
             // home for keepalive soft-touch; next search deep-links from warm home.
             if (parkedFromBlank) {
               emptyReason = 'refused_fresh_park';
+              skyRoutineStep('step_nav_or_reuse', 'fail', { reason: emptyReason });
               console.log(
                 `[flight-scraper] sky refuse deep-link after same-scrape park from blank — leave home for keepalive dwell url=${String(earlyUrl).slice(0, 80)}`,
               );
@@ -752,13 +797,22 @@ async function scrapeSkyscanner(req, config) {
           try {
             await gotoAndSettle(page, url, config, { networkIdleMs: 3500 });
             recordSkyNavigation();
+            skyRoutineStep('step_nav_or_reuse', 'ok', {
+              mode: parked ? 'park_then_deeplink' : 'deeplink',
+              from: String(earlyUrl).slice(0, 80),
+            });
           } catch {
             /* captcha may interrupt navigation */
             recordSkyNavigation();
+            skyRoutineStep('step_nav_or_reuse', 'deviate', {
+              mode: 'goto_interrupted',
+              from: String(earlyUrl).slice(0, 80),
+            });
           }
         }
 
         const scrapeStarted = Date.now();
+        skyRoutineStep('step_scrape', 'ok', { phase: 'start' });
         const overSkyBudget = () => Date.now() - scrapeStarted > skyBudgetMs(config);
         const cardsReady = () => skyDomHasCards(page);
         let sawPxThisScrape = false;
@@ -1103,6 +1157,19 @@ async function scrapeSkyscanner(req, config) {
         targetUrl: url,
       },
     );
+    } finally {
+      if (endedOnWall) {
+        skyRoutineStep('step_scrape', 'fail', { reason: 'perimeterx_wall' });
+      } else if (offers.length) {
+        skyRoutineStep('step_scrape', 'ok', { phase: 'done', offers: offers.length });
+      } else if (emptyReason) {
+        skyRoutineStep('step_scrape', 'deviate', { reason: emptyReason });
+      }
+      endSkySearchTrace(!!offers.length && !endedOnWall, {
+        offers: offers.length,
+        emptyReason: emptyReason || (endedOnWall ? 'perimeterx_wall' : ''),
+      });
+    }
 
     if (offers.length) return { offers, error: undefined };
     if (endedOnWall) {

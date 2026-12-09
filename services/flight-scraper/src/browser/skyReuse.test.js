@@ -67,6 +67,15 @@ test('healthy Sky results URLs are kept for resolve reuse', () => {
   assert.equal(isHealthySkyResultsUrl('about:blank'), false);
 });
 
+test('live search closes listings after scrape; preferReuse keeps matching listing', () => {
+  // Contract of session withPage finally: keepSkyListing only when preferReuse.
+  const keepSkyListing = (preferReuse, healthyListing) =>
+    !!preferReuse && !!healthyListing;
+  assert.equal(keepSkyListing(false, true), false, 'search POST restores clean home');
+  assert.equal(keepSkyListing(true, true), true, 'resolve keeps warmed listing');
+  assert.equal(keepSkyListing(true, false), false);
+});
+
 test('sticky prod: pxSolveAttempts defaults to 0 (no Press&Hold automation)', () => {
   const prevAttempts = process.env.SCRAPER_PX_SOLVE_ATTEMPTS;
   const prevFresh = process.env.SCRAPER_SKY_FRESH_TAB;

@@ -316,6 +316,27 @@ async function withPageViaCdp(cdpUrl, config, fn, _proxyUrl, options = {}) {
     if (site) {
       await closePoisonedTabs(context, site);
     }
+    // Fixed Sky search routine PRE: drop mismatched listings before pick/nav.
+    // Leftover dated tabs + home deep-link re-armed PX (post-WebGL proof → 261218).
+    if (site === 'skyscanner' && !options.preferReuse) {
+      try {
+        const {
+          skyRoutineStep,
+          closeMismatchedSkyListings,
+          snapshotSkyTabs,
+          getSkySearchTrace,
+        } = require('./skySearchRoutine');
+        skyRoutineStep('pre_prune', 'ok', { tabs: snapshotSkyTabs(context).length });
+        if (getSkySearchTrace()) {
+          getSkySearchTrace().tabSnapshotStart = snapshotSkyTabs(context);
+        }
+        await closeMismatchedSkyListings(context, options.targetUrl);
+      } catch (err) {
+        console.log(
+          `[flight-scraper] sky routine pre_close failed: ${String(err.message || err).slice(0, 100)}`,
+        );
+      }
+    }
     let page = site
       ? await pickReusablePage(context, site, {
           preferReuse: !!options.preferReuse,
@@ -326,6 +347,24 @@ async function withPageViaCdp(cdpUrl, config, fn, _proxyUrl, options = {}) {
     if (!page) {
       page = await context.newPage();
       await blockHeavyResources(page);
+    }
+    if (site === 'skyscanner' && !options.preferReuse) {
+      try {
+        const { skyRoutineStep } = require('./skySearchRoutine');
+        let pickUrl = '';
+        try {
+          pickUrl = page.url();
+        } catch {
+          pickUrl = '';
+        }
+        skyRoutineStep('pre_pick_tab', reuse ? 'ok' : 'deviate', {
+          reuse: reuse ? 1 : 0,
+          url: String(pickUrl).slice(0, 140),
+          note: reuse ? 'picked_existing' : 'opened_blank_unexpected',
+        });
+      } catch {
+        /* ignore */
+      }
     }
     try {
       const out = await fn(page, {
@@ -344,9 +383,10 @@ async function withPageViaCdp(cdpUrl, config, fn, _proxyUrl, options = {}) {
       } catch {
         pageUrl = '';
       }
-      // Keep a healthy Sky results tab open so resolve-partners can preferReuse it.
-      // SCRAPER_SKY_FRESH_TAB closes every scrape tab otherwise → resolve hits PX → partners=0.
-      const keepSkyListing = site === 'skyscanner' && isHealthySkyResultsUrl(pageUrl);
+      // Live search POST: restore clean home (close listings). Booking resolve keeps
+      // the matching listing via preferReuse so partners can scrape without a new goto.
+      const keepSkyListing =
+        site === 'skyscanner' && isHealthySkyResultsUrl(pageUrl) && !!options.preferReuse;
       // Sticky: also keep captcha-v2 — withPageViaCdp is the single-site path that was
       // still page.close()-ing the VNC Press&Hold surface after #280/#281.
       const keepCaptcha = keepCaptchaTabsForVnc() && isCaptchaHardUrl(pageUrl);
@@ -356,15 +396,37 @@ async function withPageViaCdp(cdpUrl, config, fn, _proxyUrl, options = {}) {
         } catch {
           /* ignore */
         }
+      } else if (
+        site === 'skyscanner' &&
+        !options.preferReuse &&
+        isHealthySkyResultsUrl(pageUrl) &&
+        !keepCaptcha
+      ) {
+        // Search turned home→listing on a reused tab — close it; home ensure follows.
+        try {
+          await page.close();
+        } catch {
+          /* ignore */
+        }
       }
-      // Home was navigated into a listing on this page — restore a bare home tab so
-      // the next post-idle search is not stuck with only stale listings + blank.
       if (site === 'skyscanner') {
         try {
-          const { ensureSkyHomeAfterScrape } = require('./skyHomeKeepalive');
-          await ensureSkyHomeAfterScrape(context);
+          const { restoreSkySearchPostconditions, snapshotSkyTabs, getSkySearchTrace } = require(
+            './skySearchRoutine',
+          );
+          await restoreSkySearchPostconditions(context, {
+            preferReuse: !!options.preferReuse,
+          });
+          const tr = getSkySearchTrace();
+          if (tr) tr.tabSnapshotEnd = snapshotSkyTabs(context);
         } catch {
-          /* best-effort */
+          /* best-effort — fall back to home-only ensure */
+          try {
+            const { ensureSkyHomeAfterScrape } = require('./skyHomeKeepalive');
+            await ensureSkyHomeAfterScrape(context);
+          } catch {
+            /* ignore */
+          }
         }
       }
       if (site) {
@@ -417,6 +479,25 @@ async function withCdpBrowser(config, fn) {
       if (site) {
         await closePoisonedTabs(context, site);
       }
+      if (site === 'skyscanner' && !opts.preferReuse) {
+        try {
+          const {
+            skyRoutineStep,
+            closeMismatchedSkyListings,
+            snapshotSkyTabs,
+            getSkySearchTrace,
+          } = require('./skySearchRoutine');
+          skyRoutineStep('pre_prune', 'ok', { tabs: snapshotSkyTabs(context).length });
+          if (getSkySearchTrace()) {
+            getSkySearchTrace().tabSnapshotStart = snapshotSkyTabs(context);
+          }
+          await closeMismatchedSkyListings(context, opts.targetUrl);
+        } catch (err) {
+          console.log(
+            `[flight-scraper] sky routine pre_close failed: ${String(err.message || err).slice(0, 100)}`,
+          );
+        }
+      }
       let page = site
         ? await pickReusablePage(context, site, {
             preferReuse: !!opts.preferReuse,
@@ -427,6 +508,24 @@ async function withCdpBrowser(config, fn) {
       if (!page) {
         page = await context.newPage();
         await blockHeavyResources(page);
+      }
+      if (site === 'skyscanner' && !opts.preferReuse) {
+        try {
+          const { skyRoutineStep } = require('./skySearchRoutine');
+          let pickUrl = '';
+          try {
+            pickUrl = page.url();
+          } catch {
+            pickUrl = '';
+          }
+          skyRoutineStep('pre_pick_tab', reuse ? 'ok' : 'deviate', {
+            reuse: reuse ? 1 : 0,
+            url: String(pickUrl).slice(0, 140),
+            note: reuse ? 'picked_existing' : 'opened_blank_unexpected',
+          });
+        } catch {
+          /* ignore */
+        }
       }
       try {
         return await pageFn(page, {
@@ -444,17 +543,36 @@ async function withCdpBrowser(config, fn) {
         } catch {
           pageUrl = '';
         }
-        const keepSkyListing = site === 'skyscanner' && isHealthySkyResultsUrl(pageUrl);
+        const keepSkyListing =
+          site === 'skyscanner' && isHealthySkyResultsUrl(pageUrl) && !!opts.preferReuse;
         const keepCaptcha = keepCaptchaTabsForVnc() && isCaptchaHardUrl(pageUrl);
         if (!reuse && !keepSkyListing && !keepCaptcha && !opts.keepOpen) {
+          await page.close().catch(() => {});
+        } else if (
+          site === 'skyscanner' &&
+          !opts.preferReuse &&
+          isHealthySkyResultsUrl(pageUrl) &&
+          !keepCaptcha
+        ) {
           await page.close().catch(() => {});
         }
         if (site === 'skyscanner') {
           try {
-            const { ensureSkyHomeAfterScrape } = require('./skyHomeKeepalive');
-            await ensureSkyHomeAfterScrape(context);
+            const { restoreSkySearchPostconditions, snapshotSkyTabs, getSkySearchTrace } = require(
+              './skySearchRoutine',
+            );
+            await restoreSkySearchPostconditions(context, {
+              preferReuse: !!opts.preferReuse,
+            });
+            const tr = getSkySearchTrace();
+            if (tr) tr.tabSnapshotEnd = snapshotSkyTabs(context);
           } catch {
-            /* best-effort */
+            try {
+              const { ensureSkyHomeAfterScrape } = require('./skyHomeKeepalive');
+              await ensureSkyHomeAfterScrape(context);
+            } catch {
+              /* ignore */
+            }
           }
         }
         if (site) {
