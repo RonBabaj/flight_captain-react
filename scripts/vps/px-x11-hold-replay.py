@@ -42,11 +42,11 @@ GOLD_HOLD_MS = 7623
 GOLD_PRESS = (720.0, 598.0)
 # Rolling rate limits (replace calendar-day DAILY_CAP).
 DEFAULT_WINDOW_S = 30 * 60  # short window
-DEFAULT_WINDOW_CAP = 6  # two full wall budgets (3 tries each) inside the 30m window
+DEFAULT_WINDOW_CAP = 12  # four full wall budgets (3 tries each) inside the 30m window
 DEFAULT_CEILING_S = 24 * 3600  # overall rolling ceiling
 # 9/24h exhausted during Ron-long-idle + paced proof walls (each wall up to 3
 # attempts). 18 leaves room for retries without disabling the rolling ceiling.
-DEFAULT_CEILING_CAP = 18
+DEFAULT_CEILING_CAP = 40
 DEFAULT_COOLDOWN_S = 180  # gap before a *different* wall uuid
 DEFAULT_WALL_ATTEMPTS = 3  # 1 initial + 2 retries per wall uuid
 DEFAULT_SAME_WALL_GAP_MIN_S = 5  # jitter low for same-wall retries
