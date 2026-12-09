@@ -218,19 +218,28 @@ def geometry_ok(press, chrome_geom, captcha_box=None, toolbar_guess=87.0, pad=24
         reasons.append("press_outside_content_region")
     hit = None
     if captcha_box:
-        # Map root → viewport by subtracting typical chrome UI height.
-        vx, vy = px - wx, py - wy - toolbar_guess
-        hit = point_in_box(vx, vy, captcha_box, pad=pad)
-        if not hit:
-            # Also try without toolbar guess (fullscreen content) and ±20px toolbar.
-            for tg in (0, 70, 87, 100, 110):
-                vx, vy = px - wx, py - wy - tg
-                if point_in_box(vx, vy, captcha_box, pad=pad):
-                    hit = True
-                    toolbar_guess = tg
-                    break
-            else:
-                reasons.append("press_misses_px_captcha_box")
+        try:
+            box_h = float(captcha_box.get("h") or 0)
+        except (TypeError, ValueError):
+            box_h = 0.0
+        # WebGL-dead PX leaves #px-captcha with height 0 — pressing gold coords is noise.
+        if box_h < 8.0:
+            reasons.append(f"px_captcha_box_height_too_small ({box_h})")
+            hit = False
+        else:
+            # Map root → viewport by subtracting typical chrome UI height.
+            vx, vy = px - wx, py - wy - toolbar_guess
+            hit = point_in_box(vx, vy, captcha_box, pad=pad)
+            if not hit:
+                # Also try without toolbar guess (fullscreen content) and ±20px toolbar.
+                for tg in (0, 70, 87, 100, 110):
+                    vx, vy = px - wx, py - wy - tg
+                    if point_in_box(vx, vy, captcha_box, pad=pad):
+                        hit = True
+                        toolbar_guess = tg
+                        break
+                else:
+                    reasons.append("press_misses_px_captcha_box")
     ok = inside_win and inside_content and (hit is not False)
     return {
         "ok": ok and not reasons,
@@ -873,17 +882,18 @@ def captcha_document_focus(cdp_base: str) -> dict:
         return {"ok": False, "reason": "no_ws"}
     # Prefer host CDP ws; docker may need 172.16.2.1 rewrite when run inside container —
     # we run node on the host via /usr/bin/node when possible, else docker with rewritten URL.
+    # Do NOT Page.bringToFront here — it drops document.hasFocus() on Xvfb even
+    # when the Flight Chrome window already has X11 focus (Hold then SKIP forever).
     script = r"""
 const wsUrl = process.env.WS_URL;
 const ws = new WebSocket(wsUrl);
 const timer = setTimeout(() => { console.log(JSON.stringify({ok:false,err:"timeout"})); try{ws.close();}catch{}; process.exit(0); }, 8000);
 ws.onopen = () => {
-  ws.send(JSON.stringify({id:1, method:"Page.bringToFront"}));
   ws.send(JSON.stringify({
     id:2,
     method:"Runtime.evaluate",
     params:{
-      expression:"JSON.stringify({hasFocus:document.hasFocus(),visibilityState:document.visibilityState,url:location.href.slice(0,160),readyState:document.readyState,hasPx:!!document.getElementById('px-captcha')})",
+      expression:"JSON.stringify({hasFocus:document.hasFocus(),visibilityState:document.visibilityState,url:location.href.slice(0,160),readyState:document.readyState,hasPx:!!document.getElementById('px-captcha'),pxH:(()=>{const e=document.getElementById('px-captcha'); if(!e) return null; const r=e.getBoundingClientRect(); return r.height;})()})",
       returnByValue:true
     }
   }));
@@ -930,6 +940,22 @@ ws.onerror = (e) => {
         return {"ok": False, "err": "bad_json", "raw": line[-1][:200]}
 
 
+def _xdotool_click_content(display: str, flight_wid: str) -> None:
+    """Click inside the content area so document.hasFocus() becomes true (X11 focus alone is not enough)."""
+    try:
+        xdotool(
+            "mousemove",
+            "--window",
+            str(flight_wid),
+            "520",
+            "380",
+            display=display,
+        )
+        xdotool("click", "1", display=display)
+    except Exception as exc:  # noqa: BLE001 — best-effort before inject
+        log(f"ensure_focus content click failed: {exc}")
+
+
 def ensure_captcha_document_focus(
     cdp_base: str, tab_id: str, display: str, flight_wid: str, attempts: int = 3
 ) -> dict:
@@ -941,13 +967,16 @@ def ensure_captcha_document_focus(
         except Exception as exc:  # noqa: BLE001 — best-effort before inject
             log(f"ensure_focus activate_tab failed: {exc}")
         focus_flight_chrome(display, wid=flight_wid)
+        # X11 window focus ≠ document.hasFocus(); a real click arms PX Hold.
+        _xdotool_click_content(display, flight_wid)
         time.sleep(0.35 + 0.15 * i)
         last = captcha_document_focus(cdp_base)
         log(f"ensure_focus try={i+1}/{attempts} {json.dumps(last)}")
         if last.get("ok") and last.get("hasFocus") and last.get("visibilityState") == "visible":
             return last
-        # CDP peek / bringToFront can steal then drop focus — re-raise window.
+        # Re-raise window and click again — never Page.bringToFront (drops hasFocus).
         focus_flight_chrome(display, wid=flight_wid)
+        _xdotool_click_content(display, flight_wid)
         time.sleep(0.25)
     return last
 
@@ -1142,44 +1171,61 @@ def focus_flight_chrome(display: str, wid: str | None = None) -> str | None:
 
 
 def fetch_px_captcha_box(cdp_base: str) -> dict | None:
-    """Best-effort viewport box via host node+playwright in flight-scraper, else None."""
+    """Best-effort viewport box via lightweight CDP WebSocket — never Playwright.
+
+    connectOverCDP + bringToFront stretched Hold Δt and poisoned PX (WebGL painted,
+    perfect gold timing, still uncleared until the peek was skipped). Host node +
+    Runtime.evaluate matches captcha_document_focus.
+    """
+    caps = find_captcha_tabs(cdp_base)
+    if len(caps) != 1:
+        return None
+    ws_url = caps[0].get("webSocketDebuggerUrl") or ""
+    if not ws_url:
+        return None
     script = r"""
-const pw=require("playwright");
-(async()=>{
-  const b=await pw.chromium.connectOverCDP(process.env.CDP_URL);
-  const p=b.contexts().flatMap(c=>c.pages()).find(x=>(x.url()||"").includes("captcha-v2"));
-  if(!p){ console.log(JSON.stringify({ok:false})); await b.close(); return; }
-  await p.bringToFront().catch(()=>{});
-  const box=await p.evaluate(()=>{
-    const el=document.getElementById("px-captcha");
-    if(!el) return null;
-    const r=el.getBoundingClientRect();
-    return {x:r.x,y:r.y,w:r.width,h:r.height};
-  });
-  console.log(JSON.stringify({ok:true,url:p.url(),box}));
-  await b.close();
-})().catch(e=>{ console.log(JSON.stringify({ok:false,err:String(e)})); process.exit(0); });
+const wsUrl = process.env.WS_URL;
+const ws = new WebSocket(wsUrl);
+const timer = setTimeout(() => { console.log(JSON.stringify({ok:false,err:"timeout"})); try{ws.close();}catch{}; process.exit(0); }, 8000);
+ws.onopen = () => {
+  ws.send(JSON.stringify({
+    id:2,
+    method:"Runtime.evaluate",
+    params:{
+      expression:"(()=>{const el=document.getElementById('px-captcha'); if(!el) return null; const r=el.getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height};})()",
+      returnByValue:true
+    }
+  }));
+};
+ws.onmessage = (ev) => {
+  try {
+    const msg = JSON.parse(ev.data);
+    if (msg.id !== 2) return;
+    clearTimeout(timer);
+    const box = msg.result && msg.result.result && msg.result.result.value;
+    console.log(JSON.stringify({ok:!!box, box}));
+  } catch (e) {
+    console.log(JSON.stringify({ok:false,err:String(e)}));
+  }
+  try { ws.close(); } catch {}
+  process.exit(0);
+};
+ws.onerror = (e) => {
+  clearTimeout(timer);
+  console.log(JSON.stringify({ok:false,err:String(e && e.message || e)}));
+  process.exit(0);
+};
 """
-    # Prefer docker gateway 9224 from inside container.
-    cdp = os.environ.get("SCRAPER_PX_X11_REPLAY_CDP_DOCKER", "http://172.16.2.1:9224")
+    env = os.environ.copy()
+    env["WS_URL"] = ws_url
     try:
         proc = subprocess.run(
-            [
-                "docker",
-                "exec",
-                "-e",
-                f"CDP_URL={cdp}",
-                "-w",
-                "/app",
-                "flight-scraper",
-                "node",
-                "-e",
-                script,
-            ],
+            ["node", "-e", script],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=12,
             check=False,
+            env=env,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as err:
         log(f"geometry CDP peek skipped: {err}")
@@ -1584,6 +1630,23 @@ def run_once(args) -> int:
                     rc = 2
                     break
                 # Short gap then re-check wall; do not increment attempts.
+                time.sleep(choose_same_wall_gap_s())
+                continue
+
+            try:
+                px_h = float(focus_info.get("pxH")) if focus_info.get("pxH") is not None else None
+            except (TypeError, ValueError):
+                px_h = None
+            if px_h is not None and px_h < 8.0:
+                focus_skips += 1
+                log(
+                    "SKIP attempt — px-captcha widget not painted "
+                    f"(pxH={px_h}; need WebGL) skips={focus_skips}/{max_focus_skips}"
+                )
+                if focus_skips >= max_focus_skips:
+                    log("ABORT px widget never painted — not burning wall attempts")
+                    rc = 2
+                    break
                 time.sleep(choose_same_wall_gap_s())
                 continue
 

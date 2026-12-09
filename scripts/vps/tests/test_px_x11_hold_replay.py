@@ -57,6 +57,15 @@ class TestPxX11HoldReplay(unittest.TestCase):
         self.assertFalse(geo["ok"])
         self.assertIn("press_misses_px_captcha_box", geo["reasons"])
 
+    def test_geometry_abort_on_unpainted_px_widget(self):
+        """WebGL-dead PX leaves #px-captcha with height 0 — do not burn Hold tries."""
+        press = [720.0, 598.0]
+        chrome = (1400, 900, 0, 0)
+        box = {"x": 466, "y": 443, "w": 468, "h": 0}
+        geo = self.m.geometry_ok(press, chrome, captcha_box=box)
+        self.assertFalse(geo["ok"])
+        self.assertTrue(any("px_captcha_box_height_too_small" in r for r in geo["reasons"]))
+
     def test_cleared_wall_never_retries(self):
         now = 1_700_000_000.0
         os.environ["SCRAPER_PX_X11_REPLAY_COOLDOWN_S"] = "0"
