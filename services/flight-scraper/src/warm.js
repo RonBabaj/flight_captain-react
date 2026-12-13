@@ -365,8 +365,8 @@ function noteSkyscannerBlocked() {
   skyscannerBlockedUntil = Date.now() + SKY_BLOCK_COOLDOWN_MS;
   persistSkyBlockUntil(skyscannerBlockedUntil);
   try {
-    const { noteWallQuiet } = require('./browser/skyGovernor');
-    noteWallQuiet();
+    const { notePxFailure } = require('./browser/skyGovernor');
+    notePxFailure();
   } catch {
     /* governor optional during early boot */
   }
@@ -380,7 +380,8 @@ function clearSkyscannerBlocked() {
   // Only after a real wall clear (Hold / X11 / live offers while blocked) — not every success.
   if (wasBlocked) {
     try {
-      const { notePostClearQuiet } = require('./browser/skyGovernor');
+      const { notePostClearQuiet, notePxCleared } = require('./browser/skyGovernor');
+      notePxCleared();
       notePostClearQuiet();
     } catch {
       /* ignore */

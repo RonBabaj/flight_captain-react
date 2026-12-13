@@ -472,6 +472,12 @@ def wall_still_up(cdp: str, wall_uuid: str | None) -> tuple[bool, list]:
     return True, caps
 
 
+def sky_block_until_path() -> str:
+    return os.environ.get(
+        "SCRAPER_SKY_BLOCK_UNTIL", "/var/lib/flight-scraper/sky-block-until"
+    )
+
+
 def clear_sky_block_until(reason: str = "post-clear") -> None:
     """Clear sky-block-until so scrapes may deep-link again after Hold PASS.
 
@@ -479,15 +485,53 @@ def clear_sky_block_until(reason: str = "post-clear") -> None:
     clearing it on Hold PASS, the next search still deep-links while PX-hot and
     re-arms (sess_dneu9yamp8yj after 5a7016e0 clear).
     """
-    block_path = os.environ.get(
-        "SCRAPER_SKY_BLOCK_UNTIL", "/var/lib/flight-scraper/sky-block-until"
-    )
+    block_path = sky_block_until_path()
     try:
         Path(block_path).parent.mkdir(parents=True, exist_ok=True)
         Path(block_path).write_text("0\n", encoding="utf-8")
         log(f"{reason} cleared sky-block-until path={block_path}")
     except OSError as exc:
         log(f"{reason} clear sky-block-until failed: {exc}")
+
+
+def write_sky_block_until(reason: str = "exhaust", quiet_ms: int | None = None) -> None:
+    """Stamp sky-block-until so warm/scrape refuse deep-links during burn cool-down.
+
+    Hold exhaust previously only extended sky-quiet-until for ~5m; quiet then expired
+    while the wall was still dead and the next search re-armed PX. Mirror warm.js's
+    noteSkyscannerBlocked window (default 2.5h burn cool-down).
+    """
+    block_path = sky_block_until_path()
+    ms = int(quiet_ms if quiet_ms is not None else quiet_ms_for_reason(reason))
+    until = int(time.time() * 1000) + max(0, ms)
+    try:
+        Path(block_path).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            existing = Path(block_path).read_text(encoding="utf-8").strip()
+            if existing:
+                until = max(until, int(float(existing.split()[0])))
+        except (OSError, ValueError, IndexError):
+            pass
+        Path(block_path).write_text(f"{until}\n", encoding="utf-8")
+        log(f"{reason} sky-block-until path={block_path} until_ms={until} quiet_ms={ms}")
+    except OSError as exc:
+        log(f"{reason} sky-block-until write failed: {exc}")
+
+
+def quiet_ms_for_reason(reason: str) -> int:
+    """Quiet duration by reason. exhaust/burn use multi-hour cool-down after PX burn."""
+    if reason in ("exhaust", "burn"):
+        # Default 2.5h — long enough for PerimeterX to cool after Hold stops clearing.
+        raw = os.environ.get("SCRAPER_SKY_PX_BURN_COOLDOWN_MS", str(9_000_000))
+        try:
+            return max(0, min(14_400_000, int(raw or "9000000")))
+        except ValueError:
+            return 9_000_000
+    raw = os.environ.get("SCRAPER_SKY_POST_CLEAR_QUIET_MS", "300000")
+    try:
+        return max(0, min(3_600_000, int(raw or "300000")))
+    except ValueError:
+        return 300_000
 
 
 def clear_chrome_restarted_at(reason: str = "post-clear") -> None:
@@ -537,10 +581,13 @@ def write_sky_quiet(reason: str = "post-clear") -> tuple[bool, str]:
     the captcha tab is still up — otherwise quiet from noteWallQuiet can expire
     within ~1m of exhaust and the next search re-navs into the same dead wall.
 
+    exhaust/burn use SCRAPER_SKY_PX_BURN_COOLDOWN_MS (default 2.5h) and also stamp
+    sky-block-until so warm/scrape refuse deep-links for the same window.
+
     File format: \"<until_ms> [reason]\" — first field stays numeric for older readers.
     """
     try:
-        quiet_ms = int(os.environ.get("SCRAPER_SKY_POST_CLEAR_QUIET_MS", "300000") or "300000")
+        quiet_ms = quiet_ms_for_reason(reason)
         quiet_path = os.environ.get(
             "SCRAPER_SKY_QUIET_UNTIL", "/var/lib/flight-scraper/sky-quiet-until"
         )
@@ -559,6 +606,8 @@ def write_sky_quiet(reason: str = "post-clear") -> tuple[bool, str]:
             clear_sky_block_until(reason)
             write_sky_wall_cleared_gen(reason)
             clear_chrome_restarted_at(reason)
+        elif reason in ("exhaust", "burn"):
+            write_sky_block_until(reason, quiet_ms=quiet_ms)
         msg = f"{reason} quiet written path={quiet_path} until_ms={until} quiet_ms={quiet_ms}"
         log(msg)
         return True, msg
@@ -1404,6 +1453,7 @@ def inject(plan, display=DEFAULT_DISPLAY) -> dict:
     import signal
 
     t0 = plan["steps"][0][1]
+    gold_hold_ms = float(plan["hold_ms"])
     # Pause ollama + FB Chrome during the ~9s inject so Δt stays faithful.
     # ollama alone was not enough when FB Chrome sat at 100% (e5200a60 retry).
     paused = _hold_pause_pids()
@@ -1420,23 +1470,49 @@ def inject(plan, display=DEFAULT_DISPLAY) -> dict:
         f"INJECT_START steps={len(plan['steps'])} approach_ms={plan['approach_ms']} hold_ms={plan['hold_ms']}"
     )
     down_wall = up_wall = None
+    down_at = None
     try:
         for kind, t, x, y in plan["steps"]:
             offset = t - t0
-            sleep_until(wall0, offset)
+            if kind == "up" and down_at is not None:
+                # Hold from *actual* DOWN, not absolute plan clock. Slow approach
+                # (X11 stalls while FB Chrome is SIGSTOP'd on the same DISPLAY)
+                # used to leave hold offsets already in the past → mouseup in ~300ms
+                # (hold_ratio≈0.04) and cleared:false despite gold geometry.
+                target = down_at + (gold_hold_ms / 1000.0)
+                while True:
+                    rem = target - time.perf_counter()
+                    if rem <= 0:
+                        break
+                    if rem > 0.002:
+                        time.sleep(rem - 0.001)
+                    else:
+                        while time.perf_counter() < target:
+                            pass
+                        break
+            else:
+                sleep_until(wall0, offset)
             xi, yi = int(round(x)), int(round(y))
             if kind == "move":
                 xdotool("mousemove", "--", xi, yi, display=display)
             elif kind == "down":
                 xdotool("mousemove", "--", xi, yi, display=display)
                 xdotool("mousedown", "1", display=display)
-                down_wall = (time.perf_counter() - wall0) * 1000
+                down_at = time.perf_counter()
+                down_wall = (down_at - wall0) * 1000
                 log(f"DOWN {xi},{yi} at +{offset}ms wall+{down_wall:.1f}ms")
             elif kind == "up":
                 xdotool("mousemove", "--", xi, yi, display=display)
                 xdotool("mouseup", "1", display=display)
                 up_wall = (time.perf_counter() - wall0) * 1000
-                log(f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms")
+                hold_actual = (up_wall - down_wall) if down_wall is not None else None
+                if hold_actual is not None:
+                    log(
+                        f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms "
+                        f"hold_actual_ms={hold_actual:.1f}"
+                    )
+                else:
+                    log(f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms")
     finally:
         if paused:
             _signal_pids(paused, signal.SIGCONT)

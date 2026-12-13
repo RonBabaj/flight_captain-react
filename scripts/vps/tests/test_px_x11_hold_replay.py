@@ -311,12 +311,15 @@ class TestPxX11HoldReplay(unittest.TestCase):
             os.environ["SCRAPER_SKY_WALL_CLEARED_GEN"] = gen
             os.environ["SCRAPER_SKY_BLOCK_UNTIL"] = block
             os.environ["SCRAPER_SKY_POST_CLEAR_QUIET_MS"] = "60000"
+            os.environ["SCRAPER_SKY_PX_BURN_COOLDOWN_MS"] = "120000"
             ok, msg = self.m.write_sky_quiet("exhaust")
             self.assertTrue(ok, msg)
             first_line = Path(quiet).read_text(encoding="utf-8").strip()
             first = int(first_line.split()[0])
             self.assertIn("exhaust", first_line)
             self.assertFalse(Path(gen).exists(), "exhaust must not stamp wall-cleared-gen")
+            block_raw = Path(block).read_text(encoding="utf-8").strip()
+            self.assertGreater(int(float(block_raw.split()[0])), 0, "exhaust must stamp sky-block-until")
             # Pretend a longer quiet already exists — must not shrink.
             Path(quiet).write_text(f"{first + 120_000}\n", encoding="utf-8")
             ok2, _ = self.m.write_sky_quiet("exhaust")
@@ -330,6 +333,16 @@ class TestPxX11HoldReplay(unittest.TestCase):
             os.environ.pop("SCRAPER_SKY_WALL_CLEARED_GEN", None)
             os.environ.pop("SCRAPER_SKY_BLOCK_UNTIL", None)
             os.environ.pop("SCRAPER_SKY_POST_CLEAR_QUIET_MS", None)
+            os.environ.pop("SCRAPER_SKY_PX_BURN_COOLDOWN_MS", None)
+
+    def test_quiet_ms_for_reason_burn_vs_post_clear(self):
+        os.environ["SCRAPER_SKY_POST_CLEAR_QUIET_MS"] = "60000"
+        os.environ["SCRAPER_SKY_PX_BURN_COOLDOWN_MS"] = "9000000"
+        self.assertEqual(self.m.quiet_ms_for_reason("post-clear"), 60000)
+        self.assertEqual(self.m.quiet_ms_for_reason("exhaust"), 9000000)
+        self.assertEqual(self.m.quiet_ms_for_reason("burn"), 9000000)
+        os.environ.pop("SCRAPER_SKY_POST_CLEAR_QUIET_MS", None)
+        os.environ.pop("SCRAPER_SKY_PX_BURN_COOLDOWN_MS", None)
 
     def test_lock_exclusive(self):
         with tempfile.TemporaryDirectory() as td:

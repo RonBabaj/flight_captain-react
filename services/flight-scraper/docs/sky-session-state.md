@@ -26,7 +26,9 @@ Sole gate for Sky `page.goto`. Reasons (mutually checked, first match wins in pr
 | **paced** | `sky-last-nav` | 120s min interval | queued |
 | **queued** | `sky-nav-log.json` | 3 nav / 10m | queued |
 
-Quiet **reasons** written beside the timestamp: `wall` | `post-clear` | `exhaust`. Same deferral UX; different writers.
+Quiet **reasons** written beside the timestamp: `wall` | `post-clear` | `exhaust` | `burn`. Same deferral UX; different writers.
+
+**Burn cool-down** (`SCRAPER_SKY_PX_BURN_COOLDOWN_MS`, default 2.5h): after `SCRAPER_SKY_PX_BURN_FAIL_N` (default 3) consecutive PX failures, or after X11 Hold wall attempts are exhausted, quiet + `sky-block-until` extend for the burn window so scrapes stop re-arming a dead wall.
 
 ## Reputation block — owner: `warm.js` / `sky-block-until`
 
@@ -62,7 +64,7 @@ On API cache hit, siteStats are restored from the entry (`markSiteStatsCacheHit`
 ```
 warm_home --(governed goto)--> listing_match --(parse offers)--> warm_home (keepalive)
 listing_match --(PX)--> walled --(Hold PASS)--> quiet(post-clear) + block cleared
-walled --(exhaust)--> quiet(exhaust), block remains
+walled --(exhaust / N PX fails)--> quiet(exhaust|burn 2.5h) + block stamped
 any --(Chrome restart)--> cold_chrome window
 quiet|paced|queued|cold_chrome --(defer)--> serve governor cache if fresh/stale, else sky:0 status
 ```
