@@ -115,14 +115,9 @@ jobs:
               return 1
             fi
             echo "  curl $url http=$http_code" >&2
-            got="$(python3 -c 'import json,sys; p=sys.argv[1];
-try:
- d=json.load(open(p)); print((d.get("gitSha") or "").strip())
-except Exception as e:
- sys.stderr.write(f"json parse: {e}\n"); print("")
-' "$tmp" 2>"${tmp}.parse" || true)"
-            if [[ -z "$got" && -s "${tmp}.parse" ]]; then
-              echo "  parse err=$(tr '\n' ' ' <"${tmp}.parse" | head -c 160) body=$(head -c 120 "$tmp" | tr '\n' ' ')" >&2
+            got="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("gitSha") or "").strip())' "$tmp" 2>"${tmp}.parse" || true)"
+            if [[ -z "$got" ]]; then
+              echo "  parse/body err=$(tr '\n' ' ' <"${tmp}.parse" | head -c 120) body=$(head -c 120 "$tmp" | tr '\n' ' ')" >&2
             fi
             rm -f "$tmp" "${tmp}.err" "${tmp}.parse"
             if [[ -n "$got" ]]; then
