@@ -251,3 +251,30 @@ test('parseQuietFileRaw keeps first-field compat', () => {
     reason: 'wall',
   });
 });
+
+test('notePxFailure applies burn cool-down after N consecutive fails', () => {
+  fs.writeFileSync(process.env.SCRAPER_SKY_QUIET_UNTIL, '0\n', 'utf8');
+  process.env.SCRAPER_SKY_POST_CLEAR_QUIET_MS = '5000';
+  process.env.SCRAPER_SKY_PX_BURN_COOLDOWN_MS = '120000';
+  process.env.SCRAPER_SKY_PX_BURN_FAIL_N = '3';
+  delete require.cache[require.resolve('./skyPace')];
+  delete require.cache[require.resolve('./skyGovernor')];
+  const g = require('./skyGovernor');
+  g._resetForTests();
+  const t0 = 1_700_000_000_000;
+  g.notePxFailure(t0);
+  let quietRaw = fs.readFileSync(process.env.SCRAPER_SKY_QUIET_UNTIL, 'utf8').trim();
+  assert.ok(quietRaw.includes('wall'), `fail#1 should be wall: ${quietRaw}`);
+  g.notePxFailure(t0 + 61_000);
+  quietRaw = fs.readFileSync(process.env.SCRAPER_SKY_QUIET_UNTIL, 'utf8').trim();
+  assert.ok(quietRaw.includes('wall'), `fail#2 should be wall: ${quietRaw}`);
+  g.notePxFailure(t0 + 122_000);
+  quietRaw = fs.readFileSync(process.env.SCRAPER_SKY_QUIET_UNTIL, 'utf8').trim();
+  assert.ok(quietRaw.includes('burn'), `fail#3 should be burn: ${quietRaw}`);
+  const until = Number(quietRaw.split(/\s+/)[0]);
+  assert.ok(until >= t0 + 122_000 + 120_000 - 1000, `burn until too short: ${until}`);
+  g.notePxCleared();
+  g.notePostClearQuiet(t0 + 200_000);
+  quietRaw = fs.readFileSync(process.env.SCRAPER_SKY_QUIET_UNTIL, 'utf8').trim();
+  assert.ok(quietRaw.includes('post-clear'), `clear should retag post-clear: ${quietRaw}`);
+});

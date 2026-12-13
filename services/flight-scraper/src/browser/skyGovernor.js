@@ -82,6 +82,20 @@ function postClearQuietMs() {
   return Math.max(0, Math.min(3_600_000, n));
 }
 
+/**
+ * Multi-hour cool-down after N consecutive PX / Hold failures (burn).
+ * Default 2.5h — matches observed recovery after gold Hold stops clearing.
+ */
+function pxBurnCooldownMs() {
+  const n = envNum('SCRAPER_SKY_PX_BURN_COOLDOWN_MS', 9_000_000);
+  return Math.max(0, Math.min(4 * 3_600_000, n));
+}
+
+/** Consecutive PX failures before burn cool-down. Default 3 (matches Hold wall attempts). */
+function pxBurnFailThreshold() {
+  return Math.max(1, Math.min(10, Math.floor(envNum('SCRAPER_SKY_PX_BURN_FAIL_N', 3))));
+}
+
 function quietUntilPath() {
   return (
     process.env.SCRAPER_SKY_QUIET_UNTIL ||
@@ -120,8 +134,12 @@ function cachePath() {
 }
 
 let quietUntil = 0;
-/** @type {string} wall | post-clear | exhaust | '' */
+/** @type {string} wall | post-clear | exhaust | burn | '' */
 let quietReason = '';
+/** Consecutive PX wall notes since last clear — triggers burn cool-down at threshold. */
+let consecutivePxFails = 0;
+/** Debounce: multiple noteSkyscannerBlocked/noteWallQuiet in one wall must not multi-count. */
+let lastPxFailAt = 0;
 /** @type {number[]} */
 let navLog = [];
 /** @type {Map<string, {offers: any[], fetchedAt: number, error?: string}>} */
@@ -362,13 +380,19 @@ function recordSkyNavigation(at = Date.now(), opts = {}) {
   persistNavLog();
 }
 
-function extendQuietUntil(at = Date.now(), reason = 'post-clear') {
-  const until = at + postClearQuietMs();
+function quietMsForReason(reason) {
+  if (reason === 'burn' || reason === 'exhaust') return pxBurnCooldownMs();
+  return postClearQuietMs();
+}
+
+function extendQuietUntil(at = Date.now(), reason = 'post-clear', durationMs) {
+  const quietMs = durationMs != null ? durationMs : quietMsForReason(reason);
+  const until = at + quietMs;
   loadQuietUntil();
   if (until > quietUntil) {
     persistQuietUntil(until, reason);
     console.log(
-      `[flight-scraper] sky governor ${reason} quiet until=${new Date(until).toISOString()} (${postClearQuietMs()}ms)`,
+      `[flight-scraper] sky governor ${reason} quiet until=${new Date(until).toISOString()} (${quietMs}ms)`,
     );
   } else if (reason && reason !== quietReason) {
     // Same/earlier until but newer semantic (e.g. wall then post-clear) — retag reason.
@@ -377,13 +401,49 @@ function extendQuietUntil(at = Date.now(), reason = 'post-clear') {
 }
 
 function notePostClearQuiet(at = Date.now()) {
+  consecutivePxFails = 0;
   extendQuietUntil(at, 'post-clear');
   noteWallCleared(at);
 }
 
 /** Wall detected — refuse new gotos for the quiet window (anti re-arm). */
 function noteWallQuiet(at = Date.now()) {
+  // Prefer notePxFailure from scrape block paths (counts toward burn).
+  // Direct callers still get short quiet without inflating the streak twice.
+  extendQuietUntil(at, quietReason === 'burn' ? 'burn' : 'wall');
+}
+
+/**
+ * Count a PX / Hold failure. After N consecutive failures, apply burn cool-down
+ * (SCRAPER_SKY_PX_BURN_COOLDOWN_MS, default 2.5h) so we stop re-arming a dead wall.
+ * Debounced to 60s so one wall's multi-site call sites count as a single fail.
+ */
+function notePxFailure(at = Date.now()) {
+  if (at - lastPxFailAt < 60_000) {
+    extendQuietUntil(at, quietReason === 'burn' ? 'burn' : 'wall');
+    return;
+  }
+  lastPxFailAt = at;
+  consecutivePxFails += 1;
+  if (consecutivePxFails >= pxBurnFailThreshold()) {
+    extendQuietUntil(at, 'burn', pxBurnCooldownMs());
+    console.log(
+      `[flight-scraper] sky governor burn cool-down after ${consecutivePxFails} PX fails ` +
+        `(threshold=${pxBurnFailThreshold()} cooldownMs=${pxBurnCooldownMs()})`,
+    );
+    return;
+  }
   extendQuietUntil(at, 'wall');
+}
+
+/** Hold PASS / live offers — reset consecutive PX fail streak. */
+function notePxCleared() {
+  consecutivePxFails = 0;
+}
+
+/** Explicit exhaust / burn quiet (X11 Hold attempts exhausted). */
+function noteExhaustQuiet(at = Date.now()) {
+  extendQuietUntil(at, 'exhaust', pxBurnCooldownMs());
 }
 
 function getCacheEntry(key, now = Date.now()) {
@@ -691,6 +751,8 @@ function snapshot(now = Date.now()) {
 function _resetForTests() {
   quietUntil = 0;
   quietReason = '';
+  consecutivePxFails = 0;
+  lastPxFailAt = 0;
   navLog = [];
   memoryCache.clear();
   inflight.clear();
@@ -710,12 +772,17 @@ module.exports = {
   staleMaxMs,
   queueMax,
   postClearQuietMs,
+  pxBurnCooldownMs,
+  pxBurnFailThreshold,
   skyRouteKey,
   canNavigateNow,
   nextNavAllowedAt,
   recordSkyNavigation,
   notePostClearQuiet,
   noteWallQuiet,
+  notePxFailure,
+  notePxCleared,
+  noteExhaustQuiet,
   noteWallCleared,
   wallClearedGenPath,
   parseQuietFileRaw,
