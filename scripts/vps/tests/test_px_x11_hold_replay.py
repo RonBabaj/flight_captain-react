@@ -380,7 +380,9 @@ class TestPxX11HoldReplay(unittest.TestCase):
     def test_approach_timing_rejects_x_stall(self):
         self.assertTrue(self.m.approach_timing_faithful(1100, 981))
         self.assertTrue(self.m.approach_timing_faithful(2000, 981))
-        # Live 2026-12-14: SIGSTOP of same-display Chrome stretched 981ms → 22s.
+        # 2026-12-13 23:50Z PASS cleared at 9505ms / 981ms.
+        self.assertTrue(self.m.approach_timing_faithful(9505, 981))
+        # 2026-12-14 stall: 981ms plan stretched to 22s and the wall stayed up.
         self.assertFalse(self.m.approach_timing_faithful(22499, 981))
         self.assertFalse(self.m.approach_timing_faithful(400, 981))
         self.assertFalse(self.m.approach_timing_faithful(None, 981))

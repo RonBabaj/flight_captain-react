@@ -1454,9 +1454,10 @@ def _fb_monitor_chrome_pids() -> list[int]:
 
 
 # Approach slower than this vs gold is an X stall, not a real PX miss.
-# Live 2026-12-14: SIGSTOP of FB Chrome on DISPLAY=:99 stretched 981ms → 22s
-# (approach_ratio≈23) and the wall stayed up. Do not burn the 3-try cap on that.
-APPROACH_RATIO_MAX = 2.2
+# The 2026-12-13 23:50Z PASS cleared with approach_ratio 9.69 (9505ms vs 981ms)
+# and all 44 mousemoves. A 22s approach (ratio ~23) on 2026-12-14 did not.
+# Cap above the known pass and below the stall.
+APPROACH_RATIO_MAX = 12.0
 
 
 def approach_timing_faithful(approach_wall_ms, gold_approach_ms) -> bool:
@@ -1613,10 +1614,11 @@ def inject(plan, display=DEFAULT_DISPLAY) -> dict:
         approach_tokens: list[str] = []
         down_xy = None
         up_step = None
-        thinned = thin_approach_steps(plan["steps"], max_points=12)
-        log(f"xdotool_batch points={len(thinned)} of {len(plan['steps'])}")
+        # Full gold path in one process. The 23:50Z pass used all 44 moves.
+        # A 7-point shortcut at 896ms (2026-12-14 15:04Z) did not clear.
+        log(f"xdotool_batch points={len(plan['steps'])} of {len(plan['steps'])}")
         prev_t = None
-        for kind, t, x, y in thinned:
+        for kind, t, x, y in plan["steps"]:
             if kind == "up":
                 up_step = (t, x, y)
                 continue
