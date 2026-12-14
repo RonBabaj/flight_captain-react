@@ -7,49 +7,12 @@ const { offerTemplate, segmentsFromRoundTripClocks } = require('../normalize');
 const { parseRoundTripHm } = require('../localTime');
 const { pageLooksBlocked } = require('../browser/botWall');
 const { waitUntil } = require('../browser/fastLoad');
-const { kiwiPlaceSlug } = require('./kiwiPlaces');
 const { extractKiwiUmbrella, kiwiUmbrellaSettled } = require('./kiwiParse');
-
-function kiwiSearchUrl(req) {
-  const o = kiwiPlaceSlug(req.origin, { cityName: req.originCity, countryCode: req.originCountry });
-  const d = kiwiPlaceSlug(req.destination, {
-    cityName: req.destinationCity,
-    countryCode: req.destinationCountry,
-  });
-  const dep = req.departureDate;
-  const ret = req.returnDate || '';
-  // Current Kiwi SPA ignores bare IATA path segments — needs city-country slugs + no-return.
-  if (ret) {
-    return `https://www.kiwi.com/en/search/results/${o}/${d}/${dep}/${ret}/`;
-  }
-  return `https://www.kiwi.com/en/search/results/${o}/${d}/${dep}/no-return/`;
-}
-
-function kiwiPathLooksCorrect(href, req) {
-  const path = String(href || '').split('?')[0].toLowerCase();
-  if (!/\/search\/results\//.test(path)) return false;
-  const o = String(req.origin || '').toLowerCase();
-  const d = String(req.destination || '').toLowerCase();
-  // Accept either IATA or city slug presence (slug maps change; path still names the cities).
-  const originCity = String(req.originCity || '').toLowerCase().replace(/[^a-z]+/g, '-');
-  const destCity = String(req.destinationCity || '').toLowerCase().replace(/[^a-z]+/g, '-');
-  const originOk =
-    path.includes(`/${o}/`) ||
-    (o === 'tlv' && path.includes('tel-aviv')) ||
-    (originCity.length >= 4 && path.includes(originCity.slice(0, 6)));
-  const destOk =
-    path.includes(`/${d}/`) ||
-    (d === 'prg' && path.includes('prague')) ||
-    (destCity.length >= 4 && path.includes(destCity.slice(0, 6)));
-  // Prefer mapped slugs when present.
-  const mappedO = kiwiPlaceSlug(req.origin, { cityName: req.originCity, countryCode: req.originCountry });
-  const mappedD = kiwiPlaceSlug(req.destination, {
-    cityName: req.destinationCity,
-    countryCode: req.destinationCountry,
-  });
-  if (path.includes(`/${mappedO}/`) && path.includes(`/${mappedD}/`)) return true;
-  return !!(originOk && destOk);
-}
+const {
+  kiwiSearchUrl,
+  kiwiPathLooksCorrect,
+  kiwiHrefIsSearchForm,
+} = require('./kiwiUrl');
 
 async function clearKiwiSpaState(page) {
   try {
@@ -203,6 +166,14 @@ async function scrapeKiwi(req, config) {
       };
 
       lastHref = await ensureKiwiResultsUrl(page, url, req, config, { ready: jsonReady });
+      // SPA sometimes commits /search/results/ then bounces to /?origin=&destination=
+      // with zero cards (TLV-VIE under CDP load). One hard reset recovers.
+      if (kiwiHrefIsSearchForm(lastHref) || !kiwiPathLooksCorrect(lastHref, req)) {
+        console.log(
+          `[flight-scraper] kiwi results bounce → form/wrong path href=${String(lastHref).slice(0, 120)} — re-ensure`,
+        );
+        lastHref = await ensureKiwiResultsUrl(page, url, req, config, { ready: jsonReady });
+      }
       if (await pageLooksBlocked(page)) {
         return [];
       }
@@ -221,6 +192,28 @@ async function scrapeKiwi(req, config) {
       fromNetwork = fromCaptured();
       if (fromNetwork.length > 0) {
         return fromNetwork.slice(0, config.maxOffersPerSite);
+      }
+
+      // Mid-scrape bounce: results URL → homepage form while XHR still empty.
+      try {
+        lastHref = page.url();
+      } catch {
+        /* ignore */
+      }
+      if (kiwiHrefIsSearchForm(lastHref) || !kiwiPathLooksCorrect(lastHref, req)) {
+        console.log(
+          `[flight-scraper] kiwi mid-scrape SPA bounce href=${String(lastHref).slice(0, 120)} — re-ensure`,
+        );
+        lastHref = await ensureKiwiResultsUrl(page, url, req, config, { ready: jsonReady });
+        fromNetwork = fromCaptured();
+        if (fromNetwork.length > 0) {
+          return fromNetwork.slice(0, config.maxOffersPerSite);
+        }
+        await waitUntil(page, jsonReady, { timeoutMs: 8000, intervalMs: 200 });
+        fromNetwork = fromCaptured();
+        if (fromNetwork.length > 0) {
+          return fromNetwork.slice(0, config.maxOffersPerSite);
+        }
       }
 
       const nextData = await extractNextData(page, req);
@@ -548,4 +541,11 @@ function pickNumber(obj, keys) {
   return 0;
 }
 
-module.exports = { scrapeKiwi, kiwiSearchUrl, ensureKiwiResultsUrl, parseKiwiStopBadge };
+module.exports = {
+  scrapeKiwi,
+  kiwiSearchUrl,
+  ensureKiwiResultsUrl,
+  parseKiwiStopBadge,
+  kiwiPathLooksCorrect,
+  kiwiHrefIsSearchForm,
+};

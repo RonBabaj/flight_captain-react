@@ -2,6 +2,11 @@
 
 const assert = require('assert');
 const { extractKiwiUmbrella, kiwiUmbrellaSettled } = require('../src/sites/kiwiParse');
+const {
+  kiwiHrefIsSearchForm,
+  kiwiPathLooksCorrect,
+  kiwiSearchUrl,
+} = require('../src/sites/kiwiUrl');
 
 const seg = (from, to, dep, arr, carrier, code) => ({
   segment: {
@@ -60,5 +65,34 @@ assert.strictEqual(offers[0].segments[0].departureTime, '2027-02-10T10:55:00', '
 assert.strictEqual(kiwiUmbrellaSettled([pending]), false);
 assert.strictEqual(kiwiUmbrellaSettled([pending, payload(false, pending.data.returnItineraries.itineraries)]), true);
 assert.deepStrictEqual(extractKiwiUmbrella([{ data: { other: {} } }], req), []);
+
+assert.strictEqual(
+  kiwiHrefIsSearchForm(
+    'https://www.kiwi.com/en/?origin=tel-aviv-israel&destination=vienna-austria&outboundDate=2026-12-16',
+  ),
+  true,
+);
+assert.strictEqual(
+  kiwiHrefIsSearchForm(
+    'https://www.kiwi.com/en/search/results/tel-aviv-israel/vienna-austria/2026-12-16/2026-12-23/',
+  ),
+  false,
+);
+assert.strictEqual(
+  kiwiPathLooksCorrect(
+    'https://www.kiwi.com/en/search/results/tel-aviv-israel/vienna-austria/2026-12-16/2026-12-23/',
+    { origin: 'TLV', destination: 'VIE' },
+  ),
+  true,
+);
+assert.match(
+  kiwiSearchUrl({
+    origin: 'TLV',
+    destination: 'VIE',
+    departureDate: '2026-12-16',
+    returnDate: '2026-12-23',
+  }),
+  /\/search\/results\/tel-aviv-israel\/vienna-austria\/2026-12-16\/2026-12-23\//,
+);
 
 console.log('kiwi parse ok');

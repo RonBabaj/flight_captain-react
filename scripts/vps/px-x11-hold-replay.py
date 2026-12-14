@@ -930,6 +930,34 @@ def activate_tab(cdp_base: str, tab_id: str) -> None:
         resp.read()
 
 
+def request_cdp_heal(reason: str = "hold_cdp_hang") -> None:
+    """Ask flight-chrome-watchdog to heal wedged CDP (Runtime.evaluate hang)."""
+    path = os.environ.get(
+        "FLIGHT_CDP_HEAL_REQUEST",
+        os.environ.get("SCRAPER_CDP_HEAL_REQUEST", "/var/lib/flight-scraper/cdp-heal-request"),
+    )
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(
+            f"{datetime.now(timezone.utc).isoformat()} {str(reason or 'hold_cdp_hang')[:200]}\n",
+            encoding="utf-8",
+        )
+        log(f"CDP heal requested reason={str(reason)[:120]} path={path}")
+    except OSError as exc:
+        log(f"CDP heal request failed: {exc}")
+
+
+def _focus_err_is_cdp_hang(info: dict | None) -> bool:
+    """True when Runtime.evaluate never answered (wedged Chrome main thread)."""
+    if not isinstance(info, dict):
+        return False
+    err = str(info.get("err") or info.get("reason") or "")
+    return bool(
+        re.search(r"timeout|TimeoutExpired|timed out", err, re.I)
+        or info.get("cdp_hang")
+    )
+
+
 def captcha_document_focus(cdp_base: str) -> dict:
     """Return {ok, hasFocus, visibilityState, url} for the captcha-v2 page.
 
@@ -995,15 +1023,21 @@ ws.onerror = (e) => {
             check=False,
             env=env,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired) as err:
+    except FileNotFoundError as err:
         return {"ok": False, "err": str(err)}
+    except subprocess.TimeoutExpired as err:
+        # Node never exited — Chrome Runtime.evaluate wedged. Do not loop SKIP×5.
+        return {"ok": False, "cdp_hang": True, "err": f"TimeoutExpired:{err}"}
     line = (proc.stdout or "").strip().splitlines()
     if not line:
         return {"ok": False, "err": (proc.stderr or "")[:200] or "empty"}
     try:
-        return json.loads(line[-1])
+        out = json.loads(line[-1])
     except json.JSONDecodeError:
         return {"ok": False, "err": "bad_json", "raw": line[-1][:200]}
+    if isinstance(out, dict) and str(out.get("err") or "") == "timeout":
+        out["cdp_hang"] = True
+    return out
 
 
 def _xdotool_click_content(display: str, flight_wid: str) -> None:
@@ -1039,6 +1073,9 @@ def ensure_captcha_document_focus(
         last = captcha_document_focus(cdp_base)
         log(f"ensure_focus try={i+1}/{attempts} {json.dumps(last)}")
         if last.get("ok") and last.get("hasFocus") and last.get("visibilityState") == "visible":
+            return last
+        # CDP hang: stop retrying (each try burns ~12s) — caller requests heal.
+        if _focus_err_is_cdp_hang(last):
             return last
         # Re-raise window and click again — never Page.bringToFront (drops hasFocus).
         focus_flight_chrome(display, wid=flight_wid)
@@ -1733,6 +1770,16 @@ def run_once(args) -> int:
             focus_info = ensure_captcha_document_focus(
                 cdp, caps_now[0]["id"], display, flight_wid, attempts=3
             )
+            if _focus_err_is_cdp_hang(focus_info):
+                # Wedged Runtime.evaluate (same class as connect_hang). SKIP loops
+                # hold replay-active.lock for minutes while Kiwi/Sky scrapes die.
+                request_cdp_heal("hold_focus_cdp_hang")
+                log(
+                    "ABORT focus CDP hang — heal requested, not burning wall attempts: "
+                    f"{json.dumps(focus_info)[:300]}"
+                )
+                rc = 2
+                break
             if not (
                 focus_info.get("ok")
                 and focus_info.get("hasFocus")

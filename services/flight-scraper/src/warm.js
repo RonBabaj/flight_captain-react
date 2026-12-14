@@ -372,6 +372,27 @@ function noteSkyscannerBlocked() {
   }
 }
 
+/**
+ * Captcha-v2 already open (fail-fast, no new navigation). Hold owns clearing.
+ * Do NOT count toward burn / re-stamp a fresh 4h block — searches discovering an
+ * existing wall after Chrome boot PX used to burn 2.5h + 4h block without a
+ * navigation (uuid 940c2150 / already_captcha ×3).
+ * Ensure block stamp exists so deep-links stay refused until Hold PASS.
+ */
+function noteSkyscannerWallPresent() {
+  loadSkyBlockUntil();
+  if (!(Date.now() < skyscannerBlockedUntil)) {
+    skyscannerBlockedUntil = Date.now() + SKY_BLOCK_COOLDOWN_MS;
+    persistSkyBlockUntil(skyscannerBlockedUntil);
+  }
+  try {
+    const { noteWallQuiet } = require('./browser/skyGovernor');
+    noteWallQuiet();
+  } catch {
+    /* governor optional during early boot */
+  }
+}
+
 function clearSkyscannerBlocked() {
   loadSkyBlockUntil();
   const wasBlocked = Date.now() < skyscannerBlockedUntil;
@@ -400,6 +421,7 @@ module.exports = {
   startWarmLoop,
   warmUrlsForPass,
   noteSkyscannerBlocked,
+  noteSkyscannerWallPresent,
   clearSkyscannerBlocked,
   isSkyscannerBlocked,
 };
