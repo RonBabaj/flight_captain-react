@@ -7,8 +7,8 @@ const { dismissCookieBanners } = require('../sites/cookies');
 const { withCdpLock } = require('./cdpLock');
 const { getOpenPageHook } = require('./parallelContext');
 const { blockHeavyResources } = require('./fastLoad');
-const { requestCdpHeal } = require('./cdpHeal');
 const { pxSolveAttempts } = require('./perimeterx');
+const { connectOverCdp: connectOverCdpImpl } = require('./cdpConnect');
 
 let browserPromises = {};
 
@@ -37,27 +37,9 @@ function skyFreshTab() {
   return process.env.SCRAPER_SKY_FRESH_TAB === '1';
 }
 
-function cdpConnectRetries() {
-  return Math.min(Math.max(Number(process.env.SCRAPER_CDP_CONNECT_RETRIES || 4) || 4, 1), 8);
-}
-
+/** Probe + hard timeout + backoff; see cdpConnect.js. */
 async function connectOverCdp(cdpUrl) {
-  let lastErr;
-  const attempts = cdpConnectRetries();
-  for (let i = 0; i < attempts; i++) {
-    try {
-      return await chromium.connectOverCDP(cdpUrl, { timeout: 20_000 });
-    } catch (err) {
-      lastErr = err;
-      // Do not spam heal on every retry — that used to force-kill Chrome mid-search
-      // and re-arm PerimeterX for the next site.
-      const backoff = Math.min(5000, 1000 * (i + 1));
-      await new Promise((r) => setTimeout(r, backoff));
-    }
-  }
-  // One heal request after all retries fail. Watchdog only kills if CDP HTTP is down.
-  requestCdpHeal(String(lastErr?.message || lastErr || 'cdp_connect_failed'));
-  throw lastErr || new Error(`CDP connect failed: ${cdpUrl}`);
+  return connectOverCdpImpl(chromium, cdpUrl);
 }
 
 function isCaptchaHardUrl(url) {

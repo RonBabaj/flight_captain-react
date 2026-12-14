@@ -5,11 +5,14 @@
 set -euo pipefail
 
 ROOT="${FLIGHT_APP_ROOT:-/opt/apps/flight_captain-react}"
+STATE_DIR="${FLIGHT_SCRAPER_STATE_DIR:-/var/lib/flight-scraper}"
 SCRIPT="${PX_X11_REPLAY_SCRIPT:-$ROOT/scripts/vps/px-x11-hold-replay.py}"
 CDP="${SCRAPER_PX_X11_CDP:-http://127.0.0.1:9223}"
 POLL_S="${SCRAPER_PX_X11_WATCH_POLL_S:-30}"
-LOG="${SCRAPER_PX_X11_WATCH_LOG:-/var/lib/flight-scraper/px-hold-captures/x11-replay-watch.log}"
-STATE_NOTE="${SCRAPER_PX_X11_WATCH_STATE:-/var/lib/flight-scraper/px-hold-captures/x11-watch-last.json}"
+LOG="${SCRAPER_PX_X11_WATCH_LOG:-${STATE_DIR}/px-hold-captures/x11-replay-watch.log}"
+STATE_NOTE="${SCRAPER_PX_X11_WATCH_STATE:-${STATE_DIR}/px-hold-captures/x11-watch-last.json}"
+LOCK_FILE="${SCRAPER_PX_X11_WATCH_LOCK:-${STATE_DIR}/px-x11-hold-watch.lock}"
+PID_FILE="${SCRAPER_PX_X11_WATCH_PID:-${STATE_DIR}/px-x11-hold-watch.pid}"
 MODE="watch" # watch | trial-once
 FORCE_TRIAL=0
 
@@ -52,6 +55,16 @@ log() {
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   echo "[px-x11-watch] $ts $*" | tee -a "$LOG"
 }
+
+# Singleton: pull-main used to pkill+nohup race and leave 2–3 watchers polling
+# CDP (extra clients on :9223 while scraper uses :9224). Only one watch may run.
+mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null || true
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  echo "[px-x11-watch] another instance holds $LOCK_FILE — exit" | tee -a "$LOG" >/dev/null 2>&1 || true
+  exit 0
+fi
+echo $$ >"$PID_FILE" 2>/dev/null || true
 
 captcha_json() {
   python3 - <<'PY' "$CDP"

@@ -26,9 +26,12 @@ REMOTE="$(git rev-parse origin/main)"
 if [[ "$LOCAL" == "$REMOTE" ]]; then
   # Keep stamp fresh for health polls even when already current.
   printf '%s\n' "$LOCAL" >"${STATE_DIR}/git-sha"
-  # Still bounce Hold watch so an older in-memory bash image is not left stale
-  # when this timer fires after an in-place script edit / partial rollout.
-  if [[ -x scripts/vps/px-x11-hold-replay-watch.sh ]]; then
+  # Bounce Hold watch so an older in-memory bash image is not left stale.
+  # Use the singleton starter — raw pkill+nohup raced and left duplicate watches.
+  if [[ -x scripts/vps/start-px-x11-hold-watch.sh ]]; then
+    bash scripts/vps/start-px-x11-hold-watch.sh --restart || true
+    log "already current — restarted px-x11-hold-replay-watch via singleton starter"
+  elif [[ -x scripts/vps/px-x11-hold-replay-watch.sh ]]; then
     pkill -f 'px-x11-hold-replay-watch.sh' 2>/dev/null || true
     sleep 1
     mkdir -p "${STATE_DIR}/px-hold-captures"
@@ -84,8 +87,11 @@ if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
   docker exec flight-scraper node scripts/warm-flight-chrome.js || true
 fi
 # Long-running Hold watch loads gate logic from the bash process image — restart
-# so search_busy/captcha fixes apply without a manual SSH bounce.
-if [[ -x scripts/vps/px-x11-hold-replay-watch.sh ]]; then
+# so search_busy/captcha fixes apply without a manual SSH bounce. Singleton only.
+if [[ -x scripts/vps/start-px-x11-hold-watch.sh ]]; then
+  bash scripts/vps/start-px-x11-hold-watch.sh --restart || true
+  log "restarted px-x11-hold-replay-watch via singleton starter"
+elif [[ -x scripts/vps/px-x11-hold-replay-watch.sh ]]; then
   pkill -f 'px-x11-hold-replay-watch.sh' 2>/dev/null || true
   sleep 1
   mkdir -p "${STATE_DIR}/px-hold-captures"
