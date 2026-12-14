@@ -14,55 +14,6 @@ const {
   kiwiHrefIsSearchForm,
 } = require('./kiwiUrl');
 
-/**
- * Reset the Kiwi document without touching storage.
- *
- * Prior localStorage/sessionStorage/IDB clears (even "route-only" scrubs) poisoned
- * Fingerprint.com visitor trust → perpetual Loading shell with zero
- * skypicker/umbrella XHR (TLV–VIE 2026-12-14). about:blank alone clears in-memory
- * React route state for the next results goto; cookies + Fingerprint keys stay.
- *
- * Critical: about:blank must fully settle before the results goto. A timed-out
- * blank with waitUntil=domcontentloaded leaves the navigation in-flight; the
- * next page.goto(results) then gets "interrupted by another navigation to
- * about:blank" and lands empty.
- */
-async function resetKiwiDocument(page, config) {
-  const blankTimeout = Math.min(12_000, Number(config.navigationTimeoutMs) || 30_000);
-  const isBlank = () => {
-    try {
-      return /^about:blank$/i.test(String(page.url() || ''));
-    } catch {
-      return false;
-    }
-  };
-  for (let attempt = 0; attempt < 2 && !isBlank(); attempt++) {
-    try {
-      // commit (not domcontentloaded): blank has no DOM; long dcl waits race the
-      // following results goto under shared CDP load (Sky home + Hold watch).
-      await page.goto('about:blank', { waitUntil: 'commit', timeout: blankTimeout });
-    } catch {
-      try {
-        await page.evaluate(() => {
-          try {
-            window.stop();
-          } catch {
-            /* ignore */
-          }
-        });
-      } catch {
-        /* ignore */
-      }
-    }
-    if (isBlank()) break;
-    try {
-      await page.waitForTimeout(150);
-    } catch {
-      /* ignore */
-    }
-  }
-}
-
 async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
   const candidates = [url];
   // Historical Kiwi country slugs that now 302/SPA-redirect to homepage — only
@@ -91,31 +42,34 @@ async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
   };
   try {
     await gotoCommit('https://www.kiwi.com/en/', 8000);
+    // Stay on home until the visible interstitial is gone. A leftover _fs-ch
+    // script tag is not the interstitial — treating it as one made this wait
+    // always time out, then the results goto restarted the challenge.
     await waitUntil(page, async () => !(await kiwiSoftChallengePresent(page)), {
-      timeoutMs: 45_000,
+      timeoutMs: 90_000,
       intervalMs: 500,
     });
-  } catch {
-    /* continue to results */
+  } catch (err) {
+    console.log(
+      `[flight-scraper] kiwi home challenge still visible — continuing to results without blank (${String(err && err.message ? err.message : err).slice(0, 120)})`,
+    );
   }
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
     try {
       await gotoCommit(candidate, Math.min(4000, Number(config.settleMs) || 2000));
     } catch {
-      /* try next / hard path */
+      /* try next */
     }
     if (kiwiPathLooksCorrect(page.url(), req) || /\/search\/results\//i.test(page.url())) {
       return page.url();
     }
   }
-  // Last resort only: blank then results (sticky SPA wrong city).
-  try {
-    await resetKiwiDocument(page, config);
-    await gotoCommit(url, Math.min(2000, config.settleMs || 2000));
-  } catch {
-    /* ignore */
-  }
+  // Do not about:blank. Blank (and any storage scrub) drops Fingerprint trust
+  // and the next results page sits on Loading with zero search XHR.
+  console.log(
+    `[flight-scraper] kiwi results path not confirmed href=${String(page.url() || '').slice(0, 140)} — leaving document (no blank)`,
+  );
   return page.url();
 }
 
@@ -134,8 +88,8 @@ async function scrapeKiwi(req, config) {
       const offers = await withPage(config.headless, async (page) => {
       // Do NOT warmHomepage on shared CDP — it sticks origin/destination in SPA state
       // and redirects dated /search/results/ URLs to the wrong city (e.g. Athens / Madrid).
-      // ensureKiwiResultsUrl owns the blank reset — do not blank twice here (in-flight
-      // blank was racing the results goto → empty parse while Sky was correctly quiet).
+      // Do not about:blank here. Blank drops in-memory Fingerprint trust and the
+      // results page stays on Loading with zero search XHR.
 
       const captured = attachJsonCapture(page, /skypicker|kiwi\.com|graphql|search|itinerar|booking-api/i);
       const fromCaptured = () => {
@@ -390,17 +344,20 @@ async function kiwiSearchShellStalled(page) {
   }
 }
 
-/** Fingerprint Soft Challenge interstitial (_fs-ch) / "verifying your browser". */
+/**
+ * Visible Fingerprint interstitial only. Keep in sync with kiwiChallenge.js:
+ * a leftover `_fs-ch` script tag is not a live challenge.
+ */
 async function kiwiSoftChallengePresent(page) {
   try {
     return await page.evaluate(() => {
       const text = ((document.body && document.body.innerText) || '').slice(0, 2000);
       if (/verifying your browser|checking your browser|just a moment/i.test(text)) return true;
-      const scripts = [...document.scripts].some((s) => /_fs-ch/i.test(s.src || ''));
-      const frames = [...document.querySelectorAll('iframe')].some((f) =>
-        /_fs-ch/i.test(f.src || ''),
-      );
-      return scripts || frames;
+      return [...document.querySelectorAll('iframe')].some((f) => {
+        if (!/_fs-ch/i.test(f.src || '')) return false;
+        const r = f.getBoundingClientRect();
+        return r.width > 8 && r.height > 8;
+      });
     });
   } catch {
     return false;

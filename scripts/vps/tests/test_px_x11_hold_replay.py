@@ -367,6 +367,22 @@ class TestPxX11HoldReplay(unittest.TestCase):
         self.assertIn("kill_switch", reason3)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_KILL", None)
 
+    def test_approach_timing_rejects_x_stall(self):
+        self.assertTrue(self.m.approach_timing_faithful(1100, 981))
+        self.assertTrue(self.m.approach_timing_faithful(2000, 981))
+        # Live 2026-12-14: SIGSTOP of same-display Chrome stretched 981ms → 22s.
+        self.assertFalse(self.m.approach_timing_faithful(22499, 981))
+        self.assertFalse(self.m.approach_timing_faithful(None, 981))
+
+    def test_sigstop_pids_exclude_facebook_chrome(self):
+        # Pure split: ollama may be frozen; FB Chrome must not be (shared DISPLAY).
+        self.assertEqual(self.m._hold_pause_pids.__doc__.split("\n")[0].startswith("PIDs to SIGSTOP"), True)
+        with open(self.m.__file__, encoding="utf-8") as fh:
+            src = fh.read()
+        pause = src.split("def _hold_pause_pids", 1)[1].split("def _renice_pids", 1)[0]
+        self.assertNotIn("_fb_monitor_chrome_pids", pause)
+        self.assertIn("_ollama_llama_pids", pause)
+
     def test_refuses_sync_in_xdotool_helper(self):
         with self.assertRaises(RuntimeError):
             self.m.xdotool("mousemove", "--sync", 1, 2, display=":99")

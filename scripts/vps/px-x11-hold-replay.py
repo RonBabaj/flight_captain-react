@@ -1413,16 +1413,62 @@ def _fb_monitor_chrome_pids() -> list[int]:
     return pids
 
 
+# Approach slower than this vs gold is an X stall, not a real PX miss.
+# Live 2026-12-14: SIGSTOP of FB Chrome on DISPLAY=:99 stretched 981ms → 22s
+# (approach_ratio≈23) and the wall stayed up. Do not burn the 3-try cap on that.
+APPROACH_RATIO_MAX = 2.2
+
+
+def approach_timing_faithful(approach_wall_ms, gold_approach_ms) -> bool:
+    try:
+        wall = float(approach_wall_ms)
+        gold = float(gold_approach_ms)
+    except (TypeError, ValueError):
+        return False
+    if gold <= 0 or wall < 0:
+        return False
+    return (wall / gold) <= APPROACH_RATIO_MAX
+
+
 def _hold_pause_pids() -> list[int]:
-    """PIDs to SIGSTOP during the ~9s Hold inject (ollama + FB Chrome)."""
+    """PIDs to SIGSTOP during inject. Ollama only.
+
+    Facebook Chrome shares DISPLAY=:99 with Flight Chrome. SIGSTOP on that
+    client stalls the X server, so xdotool moves take seconds and the
+    approach is no longer the gold gesture. Renice FB Chrome instead.
+    """
+    if not env_truthy("SCRAPER_PX_X11_PAUSE_OLLAMA", "1"):
+        return []
     seen: set[int] = set()
     out: list[int] = []
-    for pid in _ollama_llama_pids() + _fb_monitor_chrome_pids():
+    for pid in _ollama_llama_pids():
         if pid in seen:
             continue
         seen.add(pid)
         out.append(pid)
     return out
+
+
+def _renice_pids(pids: list[int], nice: int) -> list[int]:
+    """Lower CPU priority without freezing the X connection."""
+    ok: list[int] = []
+    for pid in pids:
+        try:
+            os.setpriority(os.PRIO_PROCESS, pid, nice)
+            ok.append(pid)
+            continue
+        except OSError as exc:
+            log(f"renice pid={pid} nice={nice} failed: {exc}")
+        try:
+            subprocess.check_call(
+                ["sudo", "-n", "renice", "-n", str(nice), "-p", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            ok.append(pid)
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            log(f"sudo renice pid={pid} failed: {exc}")
+    return ok
 
 
 def _signal_pids(pids: list[int], sig: int) -> list[int]:
@@ -1461,10 +1507,9 @@ def hold_pause_preflight() -> tuple[bool, list[int]]:
     """True when we can pause inject competitors (or none running). Before burning a try."""
     import signal as signal_mod
 
-    pids: list[int] = []
-    if env_truthy("SCRAPER_PX_X11_PAUSE_OLLAMA", "1"):
-        pids.extend(_ollama_llama_pids())
-    pids.extend(_fb_monitor_chrome_pids())
+    # SIGSTOP preflight is ollama-only. FB Chrome is reniced at inject time;
+    # a STOP/CONT probe on the shared display is enough to stall X.
+    pids = list(_hold_pause_pids())
     # unique
     seen: set[int] = set()
     uniq: list[int] = []
@@ -1491,8 +1536,8 @@ def inject(plan, display=DEFAULT_DISPLAY) -> dict:
 
     t0 = plan["steps"][0][1]
     gold_hold_ms = float(plan["hold_ms"])
-    # Pause ollama + FB Chrome during the ~9s inject so Δt stays faithful.
-    # ollama alone was not enough when FB Chrome sat at 100% (e5200a60 retry).
+    # SIGSTOP ollama (not an X client). Renice FB Chrome — SIGSTOP on the
+    # same DISPLAY as Flight Chrome stalls xdotool and stretches approach ~20×.
     paused = _hold_pause_pids()
     if paused:
         log(f"pause_hold_competitors pids={paused}")
@@ -1502,6 +1547,16 @@ def inject(plan, display=DEFAULT_DISPLAY) -> dict:
                 f"hold_pause_failed stopped={stopped} wanted={paused} — refuse inject"
             )
         time.sleep(0.2)
+    fb_pids = _fb_monitor_chrome_pids() if env_truthy("SCRAPER_PX_X11_PAUSE_FB_CHROME", "1") else []
+    fb_prev: dict[int, int] = {}
+    if fb_pids:
+        for pid in fb_pids:
+            try:
+                fb_prev[pid] = os.getpriority(os.PRIO_PROCESS, pid)
+            except OSError:
+                fb_prev[pid] = 0
+        log(f"renice_fb_chrome pids={fb_pids} nice=19 (no SIGSTOP)")
+        _renice_pids(fb_pids, 19)
     wall0 = time.perf_counter()
     log(
         f"INJECT_START steps={len(plan['steps'])} approach_ms={plan['approach_ms']} hold_ms={plan['hold_ms']}"
@@ -1554,6 +1609,10 @@ def inject(plan, display=DEFAULT_DISPLAY) -> dict:
         if paused:
             _signal_pids(paused, signal.SIGCONT)
             log(f"resume_hold_competitors pids={paused}")
+        if fb_prev:
+            for pid, prev in fb_prev.items():
+                _renice_pids([pid], prev)
+            log(f"renice_fb_chrome_restore pids={list(fb_prev)}")
     total = (time.perf_counter() - wall0) * 1000
     log(f"INJECT_DONE wall_ms={total:.1f} expected={plan['steps'][-1][1] - t0}")
     return {
@@ -1862,6 +1921,26 @@ def run_once(args) -> int:
                 timing["hold_wall_ms"] / plan["hold_ms"] if timing.get("hold_wall_ms") else None
             )
             log(f"RESULT {json.dumps(timing)}")
+
+            if not approach_timing_faithful(timing.get("approach_wall_ms"), plan["approach_ms"]):
+                # Gesture never matched gold (X stall). Do not spend a wall try
+                # or stamp exhaust-quiet — the next poll can inject cleanly.
+                log(
+                    "UNFAITHFUL approach "
+                    f"wall_ms={timing.get('approach_wall_ms')} gold_ms={plan['approach_ms']} "
+                    "— undoing attempt, not a PX miss"
+                )
+                entry2 = normalize_wall_entry((state.get("walls") or {}).get(wall_uuid))
+                entry2["attempts"] = max(0, int(entry2.get("attempts") or 1) - 1)
+                entry2["status"] = "pending" if entry2["attempts"] == 0 else "attempted"
+                state.setdefault("walls", {})[wall_uuid] = entry2
+                atts = list(state.get("attempts") or [])
+                if atts:
+                    atts.pop()
+                state["attempts"] = atts
+                save_state(state_path, state)
+                rc = 2
+                break
 
             if clear.get("cleared"):
                 state = mark_wall_status(state, wall_uuid, "cleared")
