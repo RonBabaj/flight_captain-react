@@ -19,6 +19,10 @@ services:
       KIWI_MCP_FALLBACK_BROWSER: ${KIWI_MCP_FALLBACK_BROWSER:-0}
       KIWI_MCP_URL: ${KIWI_MCP_URL:-https://mcp.kiwi.com/}
       KIWI_MCP_MIN_INTERVAL_MS: ${KIWI_MCP_MIN_INTERVAL_MS:-750}
+      # World Airfares public MCP (search_flights). Default on; set WORLD_AIRFARES_USE_MCP=0 to disable.
+      WORLD_AIRFARES_USE_MCP: ${WORLD_AIRFARES_USE_MCP:-1}
+      WORLD_AIRFARES_MCP_URL: ${WORLD_AIRFARES_MCP_URL:-https://mcp.worldairfares.com}
+      WORLD_AIRFARES_MCP_MIN_INTERVAL_MS: ${WORLD_AIRFARES_MCP_MIN_INTERVAL_MS:-750}
       # Warm loop + sticky headed Chrome (FB-monitor style). Leave FRESH_TAB=0 in prod.
       SCRAPER_WARM_ON_START: ${SCRAPER_WARM_ON_START:-1}
       # Kiwi-only background warm by default — Sky deep-links while idle re-trigger PerimeterX.

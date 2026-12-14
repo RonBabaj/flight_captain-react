@@ -150,6 +150,8 @@ func vendorNameForSource(source string) string {
 		return "Expedia"
 	case "kiwi":
 		return "Kiwi.com"
+	case "worldairfares", "world_airfares", "world-airfares":
+		return "World Airfares"
 	default:
 		return source
 	}

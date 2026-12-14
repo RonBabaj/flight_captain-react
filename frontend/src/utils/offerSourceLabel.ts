@@ -1,7 +1,13 @@
 /** Translation key for a known offer source, or null when unknown. */
 export function offerSourceTranslationKey(
   source: string | undefined | null
-): 'source_kiwi' | 'source_skyscanner' | 'source_expedia' | 'source_googleflights2' | null {
+):
+  | 'source_kiwi'
+  | 'source_skyscanner'
+  | 'source_expedia'
+  | 'source_worldairfares'
+  | 'source_googleflights2'
+  | null {
   switch (String(source || '').toLowerCase()) {
     case 'kiwi':
       return 'source_kiwi';
@@ -9,6 +15,10 @@ export function offerSourceTranslationKey(
       return 'source_skyscanner';
     case 'expedia':
       return 'source_expedia';
+    case 'worldairfares':
+    case 'world_airfares':
+    case 'world-airfares':
+      return 'source_worldairfares';
     case 'googleflights2':
     case 'google':
     case 'gf2':

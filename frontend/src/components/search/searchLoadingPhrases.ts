@@ -26,20 +26,20 @@ export const SEARCH_PROGRESS_PHRASES: Record<string, string[]> = {
 /** Provider-aware status when unified search is mid-flight (no result cards yet). */
 export const SEARCH_PROVIDER_PHRASES: Record<string, Record<string, string>> = {
   en: {
-    parallel: 'Searching Google Flights, Kiwi & Skyscanner in parallel…',
-    gf2: 'Still checking Kiwi & Skyscanner…',
+    parallel: 'Searching Google Flights, Kiwi, World Airfares & Skyscanner in parallel…',
+    gf2: 'Still checking Kiwi, World Airfares & Skyscanner…',
     ota: 'Still loading Google Flights…',
     both: 'Comparing prices across providers…',
   },
   he: {
-    parallel: 'מחפש במקביל ב-Google Flights, Kiwi ו-Skyscanner…',
-    gf2: 'עדיין בודק Kiwi ו-Skyscanner…',
+    parallel: 'מחפש במקביל ב-Google Flights, Kiwi, World Airfares ו-Skyscanner…',
+    gf2: 'עדיין בודק Kiwi, World Airfares ו-Skyscanner…',
     ota: 'עדיין טוען Google Flights…',
     both: 'משווה מחירים בין הספקים…',
   },
   ru: {
-    parallel: 'Ищем параллельно в Google Flights, Kiwi и Skyscanner…',
-    gf2: 'Ещё проверяем Kiwi и Skyscanner…',
+    parallel: 'Ищем параллельно в Google Flights, Kiwi, World Airfares и Skyscanner…',
+    gf2: 'Ещё проверяем Kiwi, World Airfares и Skyscanner…',
     ota: 'Ещё загружаем Google Flights…',
     both: 'Сравниваем цены у провайдеров…',
   },

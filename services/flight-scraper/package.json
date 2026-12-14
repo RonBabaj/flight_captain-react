@@ -6,7 +6,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "test": "node scripts/test-local-time.js && node scripts/test-skyscanner-parse.js && node scripts/test-kiwi-parse.js && node --test src/sites/kiwiMcp.test.js src/browser/skyPace.test.js src/browser/skyGovernor.test.js src/browser/cdpConnect.test.js",
+    "test": "node scripts/test-local-time.js && node scripts/test-skyscanner-parse.js && node scripts/test-kiwi-parse.js && node --test src/sites/kiwiMcp.test.js src/sites/worldAirfares.test.js src/browser/skyPace.test.js src/browser/skyGovernor.test.js src/browser/cdpConnect.test.js",
     "postinstall": "npx playwright install chromium firefox --with-deps || npx playwright install chromium firefox"
   },
   "engines": {

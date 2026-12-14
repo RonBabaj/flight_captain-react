@@ -3,6 +3,7 @@
 const { scrapeKiwi } = require('./sites/kiwi');
 const { scrapeSkyscanner } = require('./sites/skyscanner');
 const { scrapeExpedia } = require('./sites/expedia');
+const { scrapeWorldAirfares } = require('./sites/worldAirfares');
 const { isSkyscannerBlocked, clearSkyscannerBlocked } = require('./warm');
 const { chromeRecentlyRestarted, requestCdpHeal } = require('./browser/cdpHeal');
 const { resetCdpLock } = require('./browser/cdpLock');
@@ -17,10 +18,14 @@ const {
   setLiveScrapeFn,
 } = require('./browser/skyGovernor');
 
+/** HTTP-only MCP sites — run in parallel with CDP serial chain (no Chrome). */
+const HTTP_ONLY_SITES = new Set(['worldairfares']);
+
 const SITE_FNS = {
   kiwi: scrapeKiwi,
   skyscanner: scrapeSkyscanner,
   expedia: scrapeExpedia,
+  worldairfares: scrapeWorldAirfares,
 };
 
 setLiveScrapeFn(scrapeSkyscanner);
@@ -241,53 +246,90 @@ async function scrapeSerial(req, config, orderedSites, opts = {}) {
   return results;
 }
 
+function withWorldAirfaresSite(sites, config) {
+  const out = [...sites];
+  if (config.useWorldAirfaresMcp !== false && !out.includes('worldairfares')) {
+    out.push('worldairfares');
+  }
+  if (config.useWorldAirfaresMcp === false) {
+    return out.filter((s) => s !== 'worldairfares');
+  }
+  return out;
+}
+
 async function scrapeAll(req, config) {
-  const sites = (req.sites && req.sites.length ? req.sites : config.defaultSites).map((s) =>
-    String(s).toLowerCase(),
+  const sites = withWorldAirfaresSite(
+    (req.sites && req.sites.length ? req.sites : config.defaultSites).map((s) =>
+      String(s).toLowerCase(),
+    ),
+    config,
   );
   const unique = [...new Set(sites)];
   const started = Date.now();
 
+  const httpSites = unique.filter((s) => HTTP_ONLY_SITES.has(s));
+  const browserSites = unique.filter((s) => !HTTP_ONLY_SITES.has(s));
+
   // CDP: Kiwi before Skyscanner. Sky-first burned the budget and crashed Chrome under PX,
   // leaving Kiwi with ECONNRESET and GF2-only results.
-  const kiwiBeforeSky = (sites) => {
-    const kiwi = sites.filter((s) => s === 'kiwi');
-    const sky = sites.filter((s) => s === 'skyscanner');
-    const rest = sites.filter((s) => s !== 'kiwi' && s !== 'skyscanner');
+  const kiwiBeforeSky = (siteList) => {
+    const kiwi = siteList.filter((s) => s === 'kiwi');
+    const sky = siteList.filter((s) => s === 'skyscanner');
+    const rest = siteList.filter((s) => s !== 'kiwi' && s !== 'skyscanner');
     return [...kiwi, ...rest, ...sky];
   };
   let orderedSites =
-    hasCdp(config) && (unique.includes('skyscanner') || unique.includes('kiwi'))
-      ? kiwiBeforeSky(unique)
-      : unique;
+    hasCdp(config) && (browserSites.includes('skyscanner') || browserSites.includes('kiwi'))
+      ? kiwiBeforeSky(browserSites)
+      : browserSites;
   // Cold Chrome after watchdog/rollout restart is PX-risky. Keep Kiwi first; Sky live
   // nav is gated by skyGovernor canNavigateNow(cold_chrome) so we do not re-arm PX.
-  if (hasCdp(config) && chromeRecentlyRestarted() && unique.includes('skyscanner')) {
-    orderedSites = kiwiBeforeSky(unique);
+  if (hasCdp(config) && chromeRecentlyRestarted() && browserSites.includes('skyscanner')) {
+    orderedSites = kiwiBeforeSky(browserSites);
     console.log(
       '[flight-scraper] Chrome recently restarted — kiwi first; Sky deferred (cold_chrome gate)',
     );
   }
   const pxCooldown =
-    hasCdp(config) && unique.includes('skyscanner') && unique.includes('kiwi') && isSkyscannerBlocked();
+    hasCdp(config) &&
+    browserSites.includes('skyscanner') &&
+    browserSites.includes('kiwi') &&
+    isSkyscannerBlocked();
   if (pxCooldown) {
-    orderedSites = kiwiBeforeSky(unique);
+    orderedSites = kiwiBeforeSky(browserSites);
     console.log('[flight-scraper] skyscanner PX cooldown — scrape kiwi before skyscanner');
   }
 
+  const runBrowserSites = async () => {
+    if (!orderedSites.length) return [];
+    // Parallel CDP tabs routinely trip Skyscanner PerimeterX on the shared VPS Chrome profile.
+    // On CDP, always run Skyscanner alone in serial with other browser OTAs.
+    if (orderedSites.length > 1 && hasCdp(config)) {
+      console.log(`[flight-scraper] serial CDP scrape sites=${orderedSites.join(',')}`);
+      return scrapeSerial(req, config, orderedSites, { skyscannerPxCooldown: pxCooldown });
+    }
+    if (config.serialSites) {
+      console.log(`[flight-scraper] serial scrape sites=${orderedSites.join(',')}`);
+      return scrapeSerial(req, config, orderedSites, { skyscannerPxCooldown: pxCooldown });
+    }
+    return Promise.all(orderedSites.map((site) => runWithSiteBudget(site, req, config)));
+  };
+
+  // HTTP MCP providers (World Airfares) run concurrently with CDP Kiwi/Sky — no Chrome contention.
   let results;
-  // Parallel CDP tabs routinely trip Skyscanner PerimeterX on the shared VPS Chrome profile.
-  // On CDP, always run Skyscanner first (alone), then other OTAs — even when SCRAPER_SERIAL_SITES=0.
-  if (unique.length > 1 && hasCdp(config)) {
-    console.log(`[flight-scraper] serial CDP scrape sites=${orderedSites.join(',')}`);
-    results = await scrapeSerial(req, config, orderedSites, { skyscannerPxCooldown: pxCooldown });
-    // Do not run a second full Skyscanner scrape in the same request — it routinely pushes
-    // scrapeAll past the API soft deadline when the first pass already hit PerimeterX.
-  } else if (config.serialSites) {
-    console.log(`[flight-scraper] serial scrape sites=${orderedSites.join(',')}`);
-    results = await scrapeSerial(req, config, orderedSites, { skyscannerPxCooldown: pxCooldown });
+  if (httpSites.length && orderedSites.length) {
+    console.log(
+      `[flight-scraper] parallel http+cdp http=${httpSites.join(',')} cdp=${orderedSites.join(',')}`,
+    );
+    const [httpResults, browserResults] = await Promise.all([
+      Promise.all(httpSites.map((site) => runWithSiteBudget(site, req, config))),
+      runBrowserSites(),
+    ]);
+    results = [...httpResults, ...browserResults];
+  } else if (httpSites.length) {
+    results = await Promise.all(httpSites.map((site) => runWithSiteBudget(site, req, config)));
   } else {
-    results = await Promise.all(unique.map((site) => runWithSiteBudget(site, req, config)));
+    results = await runBrowserSites();
   }
 
   console.log(
