@@ -1467,7 +1467,10 @@ def approach_timing_faithful(approach_wall_ms, gold_approach_ms) -> bool:
         return False
     if gold <= 0 or wall < 0:
         return False
-    return (wall / gold) <= APPROACH_RATIO_MAX
+    ratio = wall / gold
+    # Too slow is an X stall. Too fast is a thinned path with no pauses,
+    # which is not the gold gesture either.
+    return 0.75 <= ratio <= APPROACH_RATIO_MAX
 
 
 def _hold_pause_pids() -> list[int]:
@@ -1610,12 +1613,18 @@ def inject(plan, display=DEFAULT_DISPLAY) -> dict:
         approach_tokens: list[str] = []
         down_xy = None
         up_step = None
-        thinned = thin_approach_steps(plan["steps"], max_points=6)
+        thinned = thin_approach_steps(plan["steps"], max_points=12)
         log(f"xdotool_batch points={len(thinned)} of {len(plan['steps'])}")
+        prev_t = None
         for kind, t, x, y in thinned:
             if kind == "up":
                 up_step = (t, x, y)
                 continue
+            if prev_t is not None:
+                gap_s = (t - prev_t) / 1000.0
+                if gap_s >= 0.01:
+                    approach_tokens.extend(["sleep", f"{gap_s:.3f}"])
+            prev_t = t
             xi, yi = int(round(x)), int(round(y))
             approach_tokens.extend(["mousemove", str(xi), str(yi)])
             if kind == "down":

@@ -382,6 +382,7 @@ class TestPxX11HoldReplay(unittest.TestCase):
         self.assertTrue(self.m.approach_timing_faithful(2000, 981))
         # Live 2026-12-14: SIGSTOP of same-display Chrome stretched 981ms → 22s.
         self.assertFalse(self.m.approach_timing_faithful(22499, 981))
+        self.assertFalse(self.m.approach_timing_faithful(400, 981))
         self.assertFalse(self.m.approach_timing_faithful(None, 981))
 
     def test_sigstop_pids_exclude_facebook_chrome(self):
