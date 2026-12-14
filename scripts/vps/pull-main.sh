@@ -44,6 +44,13 @@ log "updating ${LOCAL:0:12} → ${REMOTE:0:12}"
 git checkout -f main
 git reset --hard origin/main
 
+# Stamp immediately after git lands so Ship health/SSH can go green while
+# npm ci + docker rebuild still run (otherwise GA waits ~30–45m on a lagging
+# stamp and marks a good pull failed). Final stamp after compose remains below.
+SHA="$(git rev-parse HEAD)"
+printf '%s\n' "$SHA" >"${STATE_DIR}/git-sha"
+log "git landed — stamped git-sha=$SHA (build continues)"
+
 cd frontend
 npm ci || { rm -rf node_modules && npm ci; }
 EXPO_PUBLIC_API_BASE_URL=https://api.fly-fix.com npm run build
