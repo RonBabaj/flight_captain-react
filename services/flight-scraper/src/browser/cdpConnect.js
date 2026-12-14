@@ -16,9 +16,11 @@ function cdpConnectRetries() {
 }
 
 function cdpConnectTimeoutMs() {
+  // Default 60s: Docker→socat→Chrome WS often takes ~15–25s on the VPS; the old
+  // 20s Playwright default timed out after the HTTP probe succeeded.
   return Math.min(
-    Math.max(Number(process.env.SCRAPER_CDP_CONNECT_TIMEOUT_MS || 20_000) || 20_000, 5_000),
-    60_000,
+    Math.max(Number(process.env.SCRAPER_CDP_CONNECT_TIMEOUT_MS || 60_000) || 60_000, 5_000),
+    120_000,
   );
 }
 

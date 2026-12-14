@@ -39,7 +39,11 @@ services:
       # Keep 0 in prod — never hold CDP/semaphore waiting for a nav token.
       SCRAPER_SKY_GOVERNOR_MAX_WAIT_MS: ${SCRAPER_SKY_GOVERNOR_MAX_WAIT_MS:-0}
       SCRAPER_SKY_RESULTS_WAIT_MS: ${SCRAPER_SKY_RESULTS_WAIT_MS:-55000}
-      SCRAPER_CDP_CONNECT_RETRIES: ${SCRAPER_CDP_CONNECT_RETRIES:-5}
+      SCRAPER_CDP_CONNECT_RETRIES: ${SCRAPER_CDP_CONNECT_RETRIES:-4}
+      # Playwright connectOverCDP often needs >20s through the Docker→socat gateway
+      # (live ~19s success; 20s default timed out and starved Sky/Kiwi).
+      SCRAPER_CDP_CONNECT_TIMEOUT_MS: ${SCRAPER_CDP_CONNECT_TIMEOUT_MS:-60000}
+      SCRAPER_CDP_CONNECT_HARD_SLACK_MS: ${SCRAPER_CDP_CONNECT_HARD_SLACK_MS:-5000}
       # Sticky prod default 0 = no Press&Hold automation (VNC only). Set >0 only for debug.
       SCRAPER_PX_SOLVE_ATTEMPTS: ${SCRAPER_PX_SOLVE_ATTEMPTS:-0}
       SCRAPER_PX_HOLD_MS: ${SCRAPER_PX_HOLD_MS:-7200}
