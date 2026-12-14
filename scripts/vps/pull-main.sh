@@ -19,6 +19,9 @@ if ! flock -n 9; then
 fi
 
 cd "$APP_ROOT"
+# systemd/root can hit "dubious ownership" and exit 128 — keep safe.directory set.
+git config --global --get-all safe.directory 2>/dev/null | grep -Fxq "$APP_ROOT" \
+  || git config --global --add safe.directory "$APP_ROOT" 2>/dev/null || true
 rm -f .git/index.lock
 git fetch origin main
 LOCAL="$(git rev-parse HEAD)"
