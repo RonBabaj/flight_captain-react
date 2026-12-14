@@ -88,16 +88,49 @@ async function clearKiwiSpaState(page) {
   }
 }
 
-/** Kill sticky Kiwi React route state left by a prior destination on shared CDP. */
+/**
+ * Kill sticky Kiwi React route state left by a prior destination on shared CDP.
+ *
+ * Critical: about:blank must fully settle before the results goto. A timed-out
+ * blank with waitUntil=domcontentloaded leaves the navigation in-flight; the
+ * next page.goto(results) then gets "interrupted by another navigation to
+ * about:blank" and lands empty — seen as kiwi=0 / "layout or empty route"
+ * while Sky quiet/burn correctly skipped Skyscanner (serial CDP, kiwi first).
+ */
 async function resetKiwiDocument(page, config) {
   await clearKiwiSpaState(page);
-  try {
-    await page.goto('about:blank', {
-      waitUntil: 'domcontentloaded',
-      timeout: Math.min(15000, config.navigationTimeoutMs || 30000),
-    });
-  } catch {
-    /* ignore */
+  const blankTimeout = Math.min(12_000, Number(config.navigationTimeoutMs) || 30_000);
+  const isBlank = () => {
+    try {
+      return /^about:blank$/i.test(String(page.url() || ''));
+    } catch {
+      return false;
+    }
+  };
+  for (let attempt = 0; attempt < 2 && !isBlank(); attempt++) {
+    try {
+      // commit (not domcontentloaded): blank has no DOM; long dcl waits race the
+      // following results goto under shared CDP load (Sky home + Hold watch).
+      await page.goto('about:blank', { waitUntil: 'commit', timeout: blankTimeout });
+    } catch {
+      try {
+        await page.evaluate(() => {
+          try {
+            window.stop();
+          } catch {
+            /* ignore */
+          }
+        });
+      } catch {
+        /* ignore */
+      }
+    }
+    if (isBlank()) break;
+    try {
+      await page.waitForTimeout(150);
+    } catch {
+      /* ignore */
+    }
   }
   await clearKiwiSpaState(page);
 }
@@ -150,7 +183,8 @@ async function scrapeKiwi(req, config) {
       const offers = await withPage(config.headless, async (page) => {
       // Do NOT warmHomepage on shared CDP — it sticks origin/destination in SPA state
       // and redirects dated /search/results/ URLs to the wrong city (e.g. Athens / Madrid).
-      await resetKiwiDocument(page, config);
+      // ensureKiwiResultsUrl owns the blank reset — do not blank twice here (in-flight
+      // blank was racing the results goto → empty parse while Sky was correctly quiet).
 
       const captured = attachJsonCapture(page, /skypicker|kiwi\.com|graphql|search|itinerar|booking-api/i);
       const fromCaptured = () => {
@@ -296,17 +330,25 @@ async function scrapeKiwi(req, config) {
           });
         })
         .filter(Boolean);
-    }, { proxyUrl: config.proxyUrl, engines: ['chromium', 'firefox'], site: 'kiwi' });
+    }, {
+      proxyUrl: config.proxyUrl,
+      engines: ['chromium', 'firefox'],
+      site: 'kiwi',
+      // Prefer a fresh tab (or matching results) — stale Kiwi SPA tabs for another
+      // OD were surviving partial blank resets and yielding empty parses.
+      targetUrl: url,
+    });
 
       if (offers.length) return { offers, error: undefined };
       const wrongRoute = lastHref && !kiwiPathLooksCorrect(lastHref, req);
+      const hrefNote = String(lastHref || '').slice(0, 140);
       return {
         offers: [],
         error: wrongRoute
-          ? `kiwi SPA redirected away from results (${String(lastHref).slice(0, 120)})`
+          ? `kiwi SPA redirected away from results (${hrefNote})`
           : pageLooksBlockedHint(lastHref)
             ? 'Kiwi bot check — set SCRAPER_PROXY_URL (residential) or retry'
-            : 'no kiwi offers parsed (layout or empty route)',
+            : `no kiwi offers parsed (layout or empty route) href=${hrefNote || '<none>'}`,
       };
     }).then(({ offers, error }) => ({
       offers: offers || [],

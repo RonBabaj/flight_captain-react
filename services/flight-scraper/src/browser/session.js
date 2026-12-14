@@ -211,6 +211,18 @@ async function pickReusablePage(context, site, opts = {}) {
     // loop still returned them (sess_dnetv50sr2ly ATH tab → LIS goto → PX).
     // Results tabs are only eligible via step 1 (match) — never here.
     if (site === 'skyscanner' && isHealthySkyResultsUrl(url)) continue;
+    // Kiwi: never reuse a /search/results/ tab for a different OD/dates. Stale SPA
+    // shells + partial about:blank resets produced kiwi=0 while Sky was correctly quiet.
+    if (site === 'kiwi' && /\/search\/results\//i.test(url)) {
+      const targetUrl = String(opts.targetUrl || '');
+      if (!targetUrl) continue;
+      const norm = (u) =>
+        String(u || '')
+          .split('?')[0]
+          .replace(/\/+$/, '')
+          .toLowerCase();
+      if (norm(url) !== norm(targetUrl)) continue;
+    }
     if (!pat.test(url)) continue;
     if (await pageLooksBlocked(p)) continue;
     return p;
