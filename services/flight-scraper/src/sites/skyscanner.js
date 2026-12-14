@@ -620,8 +620,9 @@ async function scrapeSkyscanner(req, config) {
           }
           if (urlIsCaptchaHardWall(earlyUrl)) {
             endedOnWall = true;
-            noteSkyscannerBlocked();
-            noteWallQuiet();
+            // Park discovery of an existing/new wall — Hold clears it. Do not
+            // notePxFailure / burn streak (same class as already_captcha).
+            noteSkyscannerWallPresent();
             emptyReason = 'park_home_hit_captcha';
             return false;
           }
@@ -700,6 +701,20 @@ async function scrapeSkyscanner(req, config) {
               return [];
             }
           }
+          // about:blank: refuse before acquireSkyNav — park→home re-arms PX
+          // (uuid 6013aaa0) and we would refuse_fresh_park anyway.
+          if (!earlyUrl || /^about:blank$/i.test(earlyUrl)) {
+            skyRoutineStep('pre_governor_or_reuse', 'fail', {
+              mode: 'about_blank_no_park',
+              reason: 'refused_fresh_park',
+            });
+            emptyReason = 'refused_fresh_park';
+            console.log(
+              '[flight-scraper] sky refuse deep-link from about:blank without park — leave blank for keepalive dwell',
+            );
+            endedOnWall = false;
+            return [];
+          }
           // Governor already decided we may navigate (or governor off). Safety net:
           // one acquire covers park→home + deep-link (avoid double pace gate).
           const nav = await acquireSkyNav('sky');
@@ -716,12 +731,9 @@ async function scrapeSkyscanner(req, config) {
             return [];
           }
           skyRoutineStep('pre_governor_or_reuse', 'ok', { mode: 'nav_acquired' });
-          // Mismatched listing or about:blank: park to home first (never deep-link
-          // search from blank — sess_dnegv4obx5q4; never cross-route from listing —
-          // sess_dnetv50sr2ly). sess_dnfa4frd07rn had only stale MAD/ATH tabs after
-          // ~12h idle, opened blank, refused, and lied with "empty or unmatched json".
+          // Mismatched listing: park to home first (never cross-route from listing —
+          // sess_dnetv50sr2ly).
           let parked = false;
-          let parkedFromBlank = false;
           if (isHealthySkyResultsUrl(earlyUrl)) {
             // Prefetch close should have removed mismatches; park is a guarded fallback.
             skyRoutineStep('step_nav_or_reuse', 'deviate', {
@@ -734,17 +746,6 @@ async function scrapeSkyscanner(req, config) {
               return [];
             }
             parked = true;
-          } else if (!earlyUrl || /^about:blank$/i.test(earlyUrl)) {
-            skyRoutineStep('step_nav_or_reuse', 'deviate', {
-              mode: 'about_blank_after_pick',
-            });
-            if (!(await parkToHome('about_blank'))) {
-              recordSkyNavigation();
-              endedOnWall = endedOnWall || emptyReason === 'park_home_hit_captcha';
-              return [];
-            }
-            parked = true;
-            parkedFromBlank = true;
           }
           if (skyUrlIsColdDeepLinkSource(earlyUrl) || parked) {
             const coldMs = chromeColdRemainingMs();
@@ -753,18 +754,6 @@ async function scrapeSkyscanner(req, config) {
               skyRoutineStep('step_nav_or_reuse', 'fail', { reason: emptyReason, coldMs });
               console.log(
                 `[flight-scraper] sky refuse cold deep-link from blank/home (coldMs=${coldMs}) url=${String(earlyUrl).slice(0, 80)}`,
-              );
-              endedOnWall = false;
-              return [];
-            }
-            // Same-scrape park from about:blank then deep-link re-arms PX
-            // (sess_dnfkilbcbszm after Chrome restart). Leave the freshly parked
-            // home for keepalive soft-touch; next search deep-links from warm home.
-            if (parkedFromBlank) {
-              emptyReason = 'refused_fresh_park';
-              skyRoutineStep('step_nav_or_reuse', 'fail', { reason: emptyReason });
-              console.log(
-                `[flight-scraper] sky refuse deep-link after same-scrape park from blank — leave home for keepalive dwell url=${String(earlyUrl).slice(0, 80)}`,
               );
               endedOnWall = false;
               return [];

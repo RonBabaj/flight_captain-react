@@ -154,20 +154,34 @@ async function gotoSoft(page, url) {
   }
 }
 
-/** Wipe Kiwi SPA search state so the next scrape is not stuck on a prior route. */
+/** Drop sticky Kiwi route SPA keys (preserve Fingerprint / visitor trust). */
 async function resetKiwiClientState(page) {
   try {
     await page.evaluate(() => {
-      try {
-        localStorage.clear();
-      } catch {
-        /* ignore */
-      }
-      try {
-        sessionStorage.clear();
-      } catch {
-        /* ignore */
-      }
+      const routeKey = (k) =>
+        /origin|destination|search|results|itinerar|route|place|slug|city|airport|booking|selected/i.test(
+          String(k || ''),
+        );
+      const trustKey = (k) =>
+        /fp|finger|_fs|botd|visitor|trust|_iidt|auth|session|cookie|consent/i.test(String(k || ''));
+      const scrub = (store) => {
+        try {
+          const keys = [];
+          for (let i = 0; i < store.length; i++) keys.push(store.key(i));
+          for (const k of keys) {
+            if (!k || trustKey(k) || !routeKey(k)) continue;
+            try {
+              store.removeItem(k);
+            } catch {
+              /* ignore */
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      };
+      scrub(localStorage);
+      scrub(sessionStorage);
     });
   } catch {
     /* ignore */

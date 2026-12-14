@@ -14,37 +14,39 @@ const {
   kiwiHrefIsSearchForm,
 } = require('./kiwiUrl');
 
+/**
+ * Drop sticky Kiwi *route* SPA keys only.
+ * Full localStorage/IDB wipe also erased Fingerprint.com visitor trust → search
+ * shell stayed on perpetual "Loading" with zero skypicker/umbrella XHR
+ * (TLV–VIE live probe 2026-12-14). Preserve fp / botd / visitor keys.
+ */
 async function clearKiwiSpaState(page) {
   try {
-    await page.evaluate(async () => {
-      try {
-        localStorage.clear();
-      } catch {
-        /* ignore */
-      }
-      try {
-        sessionStorage.clear();
-      } catch {
-        /* ignore */
-      }
-      // In-memory SPA route state survives storage clears; wipe IDB when present.
-      try {
-        if (indexedDB && indexedDB.databases) {
-          const dbs = await indexedDB.databases();
-          await Promise.all(
-            (dbs || []).map(
-              (db) =>
-                new Promise((resolve) => {
-                  if (!db || !db.name) return resolve();
-                  const req = indexedDB.deleteDatabase(db.name);
-                  req.onsuccess = req.onerror = req.onblocked = () => resolve();
-                }),
-            ),
-          );
+    await page.evaluate(() => {
+      const routeKey = (k) =>
+        /origin|destination|search|results|itinerar|route|place|slug|city|airport|booking|selected/i.test(
+          String(k || ''),
+        );
+      const trustKey = (k) =>
+        /fp|finger|_fs|botd|visitor|trust|_iidt|auth|session|cookie|consent/i.test(String(k || ''));
+      const scrub = (store) => {
+        try {
+          const keys = [];
+          for (let i = 0; i < store.length; i++) keys.push(store.key(i));
+          for (const k of keys) {
+            if (!k || trustKey(k) || !routeKey(k)) continue;
+            try {
+              store.removeItem(k);
+            } catch {
+              /* ignore */
+            }
+          }
+        } catch {
+          /* ignore */
         }
-      } catch {
-        /* ignore */
-      }
+      };
+      scrub(localStorage);
+      scrub(sessionStorage);
     });
   } catch {
     /* ignore */
@@ -187,11 +189,32 @@ async function scrapeKiwi(req, config) {
         return fromNetwork.slice(0, config.maxOffersPerSite);
       }
 
-      // Poll XHR briefly before falling back to DOM — usually faster than fixed waits.
-      await waitUntil(page, jsonReady, { timeoutMs: 8000, intervalMs: 200 });
+      // Poll XHR — Soft Challenge / slow umbrella can take well past 8s; also
+      // detect perpetual Loading with zero search API traffic.
+      await waitUntil(page, jsonReady, { timeoutMs: 20000, intervalMs: 250 });
       fromNetwork = fromCaptured();
       if (fromNetwork.length > 0) {
         return fromNetwork.slice(0, config.maxOffersPerSite);
+      }
+
+      // Shell loaded, dates OK, but no umbrella/skypicker XHR — Soft Challenge /
+      // bot gate. Soft reload once *without* wiping Fingerprint storage.
+      if (await kiwiSearchShellStalled(page)) {
+        console.log(
+          `[flight-scraper] kiwi search shell stalled (Loading, no XHR) href=${String(lastHref).slice(0, 120)} — soft reload`,
+        );
+        try {
+          await page.reload({ waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs });
+          const { dismissCookieBanners } = require('./cookies');
+          await dismissCookieBanners(page).catch(() => {});
+        } catch {
+          /* ignore */
+        }
+        await waitUntil(page, jsonReady, { timeoutMs: 25000, intervalMs: 250 });
+        fromNetwork = fromCaptured();
+        if (fromNetwork.length > 0) {
+          return fromNetwork.slice(0, config.maxOffersPerSite);
+        }
       }
 
       // Mid-scrape bounce: results URL → homepage form while XHR still empty.
@@ -335,13 +358,16 @@ async function scrapeKiwi(req, config) {
       if (offers.length) return { offers, error: undefined };
       const wrongRoute = lastHref && !kiwiPathLooksCorrect(lastHref, req);
       const hrefNote = String(lastHref || '').slice(0, 140);
+      const stalledHint = /search\/results/i.test(hrefNote) && !wrongRoute;
       return {
         offers: [],
         error: wrongRoute
           ? `kiwi SPA redirected away from results (${hrefNote})`
           : pageLooksBlockedHint(lastHref)
             ? 'Kiwi bot check — set SCRAPER_PROXY_URL (residential) or retry'
-            : `no kiwi offers parsed (layout or empty route) href=${hrefNote || '<none>'}`,
+            : stalledHint
+              ? `kiwi search XHR never fired / soft challenge (Loading shell) href=${hrefNote || '<none>'}`
+              : `no kiwi offers parsed (layout or empty route) href=${hrefNote || '<none>'}`,
       };
     }).then(({ offers, error }) => ({
       offers: offers || [],
@@ -354,6 +380,24 @@ async function scrapeKiwi(req, config) {
 
 function pageLooksBlockedHint(href) {
   return /captcha|perimeterx|bot/i.test(String(href || ''));
+}
+
+/** Results URL + Loading copy, no ResultCards — search APIs never started. */
+async function kiwiSearchShellStalled(page) {
+  try {
+    return await page.evaluate(() => {
+      const href = String(location.href || '');
+      if (!/\/search\/results\//i.test(href)) return false;
+      const cards = document.querySelectorAll(
+        '[data-test="ResultCard"], [data-test="ResultCardWrapper"]',
+      ).length;
+      if (cards > 0) return false;
+      const text = (document.body && document.body.innerText) || '';
+      return /\bLoading\b/i.test(text) || /price alerts/i.test(text);
+    });
+  } catch {
+    return false;
+  }
 }
 
 async function extractNextData(page, req) {

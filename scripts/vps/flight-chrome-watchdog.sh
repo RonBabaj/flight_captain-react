@@ -135,7 +135,9 @@ clear_hang_streak() {
 heal_reason_is_hang() {
   local reason
   reason="$(head -c 240 "$HEAL_REQUEST" 2>/dev/null || true)"
-  [[ "$reason" =~ connect_hang|hard-timeout|site_budget_hang|probe\ failed ]]
+  # hold_focus_cdp_hang: X11 Hold Runtime.evaluate wedged after WS (uuid 6013aaa0);
+  # without this match the watchdog soft-ignored the heal and left CDP dead for searches.
+  [[ "$reason" =~ connect_hang|hard-timeout|site_budget_hang|probe\ failed|hold_focus_cdp_hang|cdp_hang ]]
 }
 
 in_heal_cooldown() {
