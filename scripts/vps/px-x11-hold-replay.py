@@ -1363,24 +1363,19 @@ def thin_approach_steps(steps, max_points: int = 6):
     """
     moves = [s for s in steps if s[0] != "up"]
     ups = [s for s in steps if s[0] == "up"]
-    if not moves:
-        return list(steps)
-    down = moves[-1] if moves[-1][0] == "down" else None
-    body = moves[:-1] if down is not None else moves
-    keep = []
-    if body:
-        keep.append(body[0])
-        slots = max(0, max_points - (2 if down is not None else 1))
-        if len(body) > 1 and slots:
-            for i in range(1, slots + 1):
-                idx = int(round(i * (len(body) - 1) / (slots + 1)))
-                if 0 < idx < len(body) - 1:
-                    keep.append(body[idx])
-            if body[-1] is not body[0]:
-                keep.append(body[-1])
-    if down is not None:
-        keep.append(down)
-    return keep + ups
+    if len(moves) <= max_points:
+        return moves + ups
+    # First point, last point (the press), and a few in between.
+    mid_slots = max(0, max_points - 2)
+    body = moves[1:-1]
+    mids = []
+    if mid_slots and body:
+        for i in range(mid_slots):
+            idx = int(round((i + 1) * len(body) / (mid_slots + 1))) - 1
+            idx = min(max(idx, 0), len(body) - 1)
+            if not mids or body[idx] is not mids[-1]:
+                mids.append(body[idx])
+    return [moves[0], *mids, moves[-1], *ups]
 
 
 def xdotool_batch(tokens: list[str], display=DEFAULT_DISPLAY) -> None:
