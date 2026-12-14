@@ -15,9 +15,13 @@ GATEWAY_PORT="${FLIGHT_CHROME_GATEWAY_PORT:-9224}"
 PROFILE="${FLIGHT_CHROME_PROFILE_DIR:-/var/lib/flight-scraper-chrome}"
 STATE_DIR="${FLIGHT_SCRAPER_STATE_DIR:-/var/lib/flight-scraper}"
 HEAL_REQUEST="${FLIGHT_CDP_HEAL_REQUEST:-${STATE_DIR}/cdp-heal-request}"
+HANG_STREAK_FILE="${FLIGHT_CDP_HANG_STREAK:-${STATE_DIR}/cdp-hang-streak}"
 BUSY_FLAG="${FLIGHT_SEARCH_BUSY_FLAG:-${STATE_DIR}/search-busy}"
 INTERVAL="${FLIGHT_CHROME_WATCHDOG_INTERVAL:-30}"
 HEAL_COOLDOWN_S="${FLIGHT_CHROME_WATCHDOG_HEAL_COOLDOWN_S:-120}"
+# After N consecutive connect_hang heals while HTTP still answers, force-kill
+# Chrome (Playwright hung after WS open — soft gateway heal is not enough).
+HANG_STREAK_FORCE="${FLIGHT_CHROME_WATCHDOG_HANG_STREAK:-2}"
 # Default 0: never recycle on a schedule. Sticky profile must stay warm; only
 # real CDP/WS health failures restart Chrome. Set FLIGHT_CHROME_WATCHDOG_RECYCLE_S>0
 # only for explicit ops experiments (forces a cold session + PX risk).
@@ -107,6 +111,31 @@ heal_requested() {
 
 consume_heal_request() {
   rm -f "$HEAL_REQUEST" 2>/dev/null || true
+}
+
+read_hang_streak() {
+  local n
+  n="$(cat "$HANG_STREAK_FILE" 2>/dev/null || echo 0)"
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  echo "$n"
+}
+
+bump_hang_streak() {
+  local n
+  n="$(read_hang_streak)"
+  n=$((n + 1))
+  echo "$n" >"$HANG_STREAK_FILE" 2>/dev/null || true
+  echo "$n"
+}
+
+clear_hang_streak() {
+  rm -f "$HANG_STREAK_FILE" 2>/dev/null || true
+}
+
+heal_reason_is_hang() {
+  local reason
+  reason="$(head -c 240 "$HEAL_REQUEST" 2>/dev/null || true)"
+  [[ "$reason" =~ connect_hang|hard-timeout|site_budget_hang|probe\ failed ]]
 }
 
 in_heal_cooldown() {
@@ -235,11 +264,30 @@ check_once() {
     soft_heal_gateway
   fi
 
-  # Scraper heal spam while CDP is healthy = transient client disconnect, not a dead browser.
-  # Killing here was re-arming PerimeterX on every auto-recovery.
+  # Playwright connectOverCDP can hang after WS open while HTTP/json/version still
+  # answers (dual client / wedged browser target / dead socat half-open). Soft-heal
+  # gateway first; force-kill only after a hang streak so we do not thrash PX.
   if heal_requested && (( http_ok )); then
-    log "heal request ignored (CDP HTTP healthy) — keep signed-in session"
-    consume_heal_request
+    if heal_reason_is_hang; then
+      local streak
+      soft_heal_gateway
+      streak="$(bump_hang_streak)"
+      log "connect_hang heal streak=${streak}/${HANG_STREAK_FORCE} (HTTP healthy)"
+      if (( streak >= HANG_STREAK_FORCE )); then
+        if search_busy; then
+          log "connect_hang streak high but search busy — defer force kill"
+        else
+          clear_hang_streak
+          restart_chrome "connect_hang" 1 || true
+          return 0
+        fi
+      fi
+      consume_heal_request
+    else
+      # Transient client disconnect — do not kill a warm signed-in session.
+      log "heal request ignored (CDP HTTP healthy) — keep signed-in session"
+      consume_heal_request
+    fi
   fi
 
   if ! (( http_ok )); then
@@ -272,9 +320,15 @@ check_once() {
     if search_busy; then
       log "WS wedge but search busy — defer kill"
     else
+      clear_hang_streak
       restart_chrome "ws_wedge" 1 || true
     fi
     return 0
+  fi
+
+  # Healthy path — clear hang streak so an old counter cannot force-kill later.
+  if (( http_ok )) && (( ws_ok )) && ! heal_requested; then
+    clear_hang_streak
   fi
 
   # Scheduled recycle disabled by default (RECYCLE_EVERY_S=0). Health-only restarts.

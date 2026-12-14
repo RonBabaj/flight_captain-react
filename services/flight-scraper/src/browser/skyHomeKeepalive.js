@@ -420,8 +420,11 @@ async function ensureSkyHomeAfterScrape(context) {
 }
 
 async function connectContext(cdpUrl) {
-  const { chromium } = require('playwright');
-  const browser = await chromium.connectOverCDP(cdpUrl);
+  // Must use session.connectOverCdp (probe + hard timeout + backoff). Bare
+  // chromium.connectOverCDP has no timeout and can hang forever after the WS
+  // handshake, holding cdpLock and starving Sky/Kiwi (GF2-only searches).
+  const { connectOverCdp } = require('./session');
+  const browser = await connectOverCdp(cdpUrl);
   const contexts = browser.contexts();
   const context = contexts[0] || (await browser.newContext({ viewport: { width: 1400, height: 900 } }));
   return { browser, context };
