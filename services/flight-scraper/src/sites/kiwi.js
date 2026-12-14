@@ -73,28 +73,33 @@ async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
     candidates.push(url.replace(/czechia/gi, 'czech-republic'));
   }
 
-  await resetKiwiDocument(page, config);
-  // Soft Challenge (_fs-ch) often never reaches domcontentloaded — use commit.
+  // Soft Challenge (_fs-ch) never reaches domcontentloaded — use commit.
+  // Do NOT about:blank first: blank→results left Loading forever; live probe
+  // succeeded with home dwell → results (no blank).
   const navTimeout = Math.max(Number(config.navigationTimeoutMs) || 45_000, 60_000);
   const { dismissCookieBanners } = require('./cookies');
   const gotoCommit = async (href, settleMs = 1500) => {
     await page.goto(href, { waitUntil: 'commit', timeout: navTimeout });
     await dismissCookieBanners(page).catch(() => {});
+    try {
+      await page.mouse.move(180 + Math.random() * 40, 220 + Math.random() * 40);
+    } catch {
+      /* ignore */
+    }
     if (typeof opts.ready === 'function' && (await opts.ready())) return;
     await page.waitForTimeout(settleMs);
   };
-  // Soft-warm homepage first so Fingerprint Soft Challenge can settle and fire
-  // search XHR on the subsequent results URL (blank→results alone stayed Loading).
   try {
-    await gotoCommit('https://www.kiwi.com/en/', 2500);
+    await gotoCommit('https://www.kiwi.com/en/', 8000);
+    await waitUntil(page, async () => !(await kiwiSoftChallengePresent(page)), {
+      timeoutMs: 45_000,
+      intervalMs: 500,
+    });
   } catch {
     /* continue to results */
   }
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
-    if (i > 0) {
-      await resetKiwiDocument(page, config);
-    }
     try {
       await gotoCommit(candidate, Math.min(4000, Number(config.settleMs) || 2000));
     } catch {
@@ -104,8 +109,7 @@ async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
       return page.url();
     }
   }
-  // Hard reload after a blank reset — prior destination (e.g. MAD) was surviving
-  // SPA state and rewriting TLV→CJU into destination=madrid-spain.
+  // Last resort only: blank then results (sticky SPA wrong city).
   try {
     await resetKiwiDocument(page, config);
     await gotoCommit(url, Math.min(2000, config.settleMs || 2000));
@@ -187,18 +191,15 @@ async function scrapeKiwi(req, config) {
         return fromNetwork.slice(0, config.maxOffersPerSite);
       }
 
-      // Still stalled after Soft Challenge window — one soft reload (no storage wipe).
-      if (await kiwiSearchShellStalled(page) || (await kiwiSoftChallengePresent(page))) {
+      // Soft Challenge still settling — do NOT reload (interrupts _fs-ch). Extra wait.
+      if (await kiwiSoftChallengePresent(page) || (await kiwiSearchShellStalled(page))) {
         console.log(
-          `[flight-scraper] kiwi still stalled after Soft Challenge wait href=${String(lastHref).slice(0, 120)} — soft reload`,
+          `[flight-scraper] kiwi Soft Challenge/Loading still active href=${String(lastHref).slice(0, 120)} — extra wait (no reload)`,
         );
-        try {
-          await page.reload({ waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs });
-          const { dismissCookieBanners } = require('./cookies');
-          await dismissCookieBanners(page).catch(() => {});
-        } catch {
-          /* ignore */
-        }
+        await waitUntil(page, async () => !(await kiwiSoftChallengePresent(page)), {
+          timeoutMs: 60_000,
+          intervalMs: 500,
+        });
         await waitUntil(page, jsonReady, { timeoutMs: 90_000, intervalMs: 400 });
         fromNetwork = fromCaptured();
         if (fromNetwork.length > 0) {
