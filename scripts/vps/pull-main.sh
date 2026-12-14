@@ -27,7 +27,9 @@ if [[ "$LOCAL" == "$REMOTE" ]]; then
   # Keep stamp fresh for health polls even when already current.
   printf '%s\n' "$LOCAL" >"${STATE_DIR}/git-sha"
   # Bounce Hold watch so an older in-memory bash image is not left stale.
-  # Use the singleton starter — raw pkill+nohup raced and left duplicate watches.
+  # Release pull-main.lock BEFORE spawn — otherwise the long-lived watch inherits
+  # fd 9 and wedges every later pull-main/Ship (Hold watch held the lock for hours).
+  flock -u 9 2>/dev/null || true
   if [[ -x scripts/vps/start-px-x11-hold-watch.sh ]]; then
     bash scripts/vps/start-px-x11-hold-watch.sh --restart || true
     log "already current — restarted px-x11-hold-replay-watch via singleton starter"
@@ -36,7 +38,7 @@ if [[ "$LOCAL" == "$REMOTE" ]]; then
     sleep 1
     mkdir -p "${STATE_DIR}/px-hold-captures"
     nohup env DISPLAY="${DISPLAY:-:99}" bash scripts/vps/px-x11-hold-replay-watch.sh --poll 30 \
-      >>"${STATE_DIR}/px-hold-captures/x11-replay-watch.log" 2>&1 &
+      8<&- 9<&- 10<&- >>"${STATE_DIR}/px-hold-captures/x11-replay-watch.log" 2>&1 &
     disown || true
     log "already current — restarted px-x11-hold-replay-watch pid=$!"
   fi
@@ -88,6 +90,8 @@ if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
 fi
 # Long-running Hold watch loads gate logic from the bash process image — restart
 # so search_busy/captcha fixes apply without a manual SSH bounce. Singleton only.
+# Unlock before spawn so the child cannot inherit pull-main.lock on fd 9.
+flock -u 9 2>/dev/null || true
 if [[ -x scripts/vps/start-px-x11-hold-watch.sh ]]; then
   bash scripts/vps/start-px-x11-hold-watch.sh --restart || true
   log "restarted px-x11-hold-replay-watch via singleton starter"
@@ -96,7 +100,7 @@ elif [[ -x scripts/vps/px-x11-hold-replay-watch.sh ]]; then
   sleep 1
   mkdir -p "${STATE_DIR}/px-hold-captures"
   nohup env DISPLAY="${DISPLAY:-:99}" bash scripts/vps/px-x11-hold-replay-watch.sh --poll 30 \
-    >>"${STATE_DIR}/px-hold-captures/x11-replay-watch.log" 2>&1 &
+    8<&- 9<&- 10<&- >>"${STATE_DIR}/px-hold-captures/x11-replay-watch.log" 2>&1 &
   disown || true
   log "restarted px-x11-hold-replay-watch pid=$!"
 fi
