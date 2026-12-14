@@ -165,19 +165,26 @@ async function scrapeKiwi(req, config) {
         return fromNetwork.slice(0, config.maxOffersPerSite);
       }
 
-      // Poll XHR — Soft Challenge / slow umbrella can take well past 8s; also
-      // detect perpetual Loading with zero search API traffic.
-      await waitUntil(page, jsonReady, { timeoutMs: 20000, intervalMs: 250 });
+      // Fingerprint Soft Challenge (_fs-ch / "verifying your browser") blocks
+      // umbrella XHR for 30–60s+; live probe only saw SearchReturnItinerariesQuery
+      // after challenge post-back. Wait it out before declaring empty.
+      const softCh = await kiwiSoftChallengePresent(page);
+      const xhrWaitMs = softCh || (await kiwiSearchShellStalled(page)) ? 90_000 : 25_000;
+      if (softCh) {
+        console.log(
+          `[flight-scraper] kiwi Soft Challenge present — waiting up to ${xhrWaitMs}ms for umbrella XHR`,
+        );
+      }
+      await waitUntil(page, jsonReady, { timeoutMs: xhrWaitMs, intervalMs: 400 });
       fromNetwork = fromCaptured();
       if (fromNetwork.length > 0) {
         return fromNetwork.slice(0, config.maxOffersPerSite);
       }
 
-      // Shell loaded, dates OK, but no umbrella/skypicker XHR — Soft Challenge /
-      // bot gate. Soft reload once *without* wiping Fingerprint storage.
-      if (await kiwiSearchShellStalled(page)) {
+      // Still stalled after Soft Challenge window — one soft reload (no storage wipe).
+      if (await kiwiSearchShellStalled(page) || (await kiwiSoftChallengePresent(page))) {
         console.log(
-          `[flight-scraper] kiwi search shell stalled (Loading, no XHR) href=${String(lastHref).slice(0, 120)} — soft reload`,
+          `[flight-scraper] kiwi still stalled after Soft Challenge wait href=${String(lastHref).slice(0, 120)} — soft reload`,
         );
         try {
           await page.reload({ waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs });
@@ -186,7 +193,7 @@ async function scrapeKiwi(req, config) {
         } catch {
           /* ignore */
         }
-        await waitUntil(page, jsonReady, { timeoutMs: 25000, intervalMs: 250 });
+        await waitUntil(page, jsonReady, { timeoutMs: 90_000, intervalMs: 400 });
         fromNetwork = fromCaptured();
         if (fromNetwork.length > 0) {
           return fromNetwork.slice(0, config.maxOffersPerSite);
@@ -370,6 +377,23 @@ async function kiwiSearchShellStalled(page) {
       if (cards > 0) return false;
       const text = (document.body && document.body.innerText) || '';
       return /\bLoading\b/i.test(text) || /price alerts/i.test(text);
+    });
+  } catch {
+    return false;
+  }
+}
+
+/** Fingerprint Soft Challenge interstitial (_fs-ch) / "verifying your browser". */
+async function kiwiSoftChallengePresent(page) {
+  try {
+    return await page.evaluate(() => {
+      const text = ((document.body && document.body.innerText) || '').slice(0, 2000);
+      if (/verifying your browser|checking your browser|just a moment/i.test(text)) return true;
+      const scripts = [...document.scripts].some((s) => /_fs-ch/i.test(s.src || ''));
+      const frames = [...document.querySelectorAll('iframe')].some((f) =>
+        /_fs-ch/i.test(f.src || ''),
+      );
+      return scripts || frames;
     });
   } catch {
     return false;
