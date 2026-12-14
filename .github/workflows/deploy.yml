@@ -51,8 +51,10 @@ jobs:
           # Connection dial timeout — GA→VPS :22 is flaky; keep short so we
           # fall through to the timer + health/SSH verify loop quickly.
           timeout: 120s
-          # Full pull-main (npm + docker) can take a long time when SSH works.
-          command_timeout: 40m
+          # The nudge only arms the timer and kicks the oneshot. The rebuild
+          # itself runs under systemd. A synchronous pull-main here blocked
+          # this step for the whole npm+docker build (40m+ under load).
+          command_timeout: 3m
           script: |
             set -euo pipefail
             cd /opt/apps/flight_captain-react
@@ -63,12 +65,10 @@ jobs:
             # cannot finish a full ship (dial success but slow build).
             systemctl is-active flyfix-pull-main.timer >/dev/null 2>&1 \
               || sudo systemctl start flyfix-pull-main.timer || true
-            if [[ -x scripts/vps/pull-main.sh ]]; then
-              sudo scripts/vps/pull-main.sh
-            else
-              echo "pull-main script missing — waiting for timer/manual"
-              exit 1
-            fi
+            # Kick the oneshot without waiting. If a rollout already holds
+            # pull-main.lock, the new one exits immediately.
+            sudo systemctl start --no-block flyfix-pull-main.service || true
+            echo "nudge armed; rebuild continues under systemd"
 
       - name: Wait for VPS pull (health + SSH fallback)
         env:
