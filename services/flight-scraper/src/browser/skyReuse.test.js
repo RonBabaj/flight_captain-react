@@ -409,3 +409,26 @@ test('already-on-captcha fail fast skips goto when auto-hold off', () => {
   const shouldFailFast = !autoHold && urlIsCaptchaHardWall(earlyUrl);
   assert.equal(shouldFailFast, true);
 });
+
+test('kiwi generic reuse skips mismatched /search/results/ tabs', () => {
+  // Mirrors session.pickReusablePage kiwi branch — stale MAD/CJU shells must not
+  // be reused for TLV→VIE (empty parse while Sky quiet correctly skipped).
+  const pat = /kiwi\.com\//i;
+  const norm = (u) =>
+    String(u || '')
+      .split('?')[0]
+      .replace(/\/+$/, '')
+      .toLowerCase();
+  const eligible = (url, target) => {
+    if (!pat.test(url)) return false;
+    if (/\/search\/results\//i.test(url) && norm(url) !== norm(target)) return false;
+    return true;
+  };
+  const target =
+    'https://www.kiwi.com/en/search/results/tel-aviv-israel/vienna-austria/2026-12-16/2026-12-23/';
+  const staleMad =
+    'https://www.kiwi.com/en/search/results/tel-aviv-israel/madrid-spain/2026-12-16/2026-12-23/';
+  assert.equal(eligible(staleMad, target), false);
+  assert.equal(eligible(target, target), true);
+  assert.equal(eligible('https://www.kiwi.com/en/', target), true);
+});
