@@ -69,7 +69,7 @@ any --(Chrome restart)--> cold_chrome window
 quiet|paced|queued|cold_chrome --(defer)--> serve governor cache if fresh/stale, else sky:0 status
 ```
 
-Chrome restart stamps **`chrome-restarted-at` only** (not `sky-quiet-until`). Chrome boots on bare Skyscanner home via native startup URL (not `about:blank`). During cold, keepalive may soft-touch an existing home but **never** CDP-goto Sky (`cold_chrome_no_goto`) — Playwright park right after restart hit captcha-v2. Dated deep-links stay refused until cold ends. Same-scrape park-from-blank then deep-link is refused (`refused_fresh_park`).
+Chrome restart stamps **`chrome-restarted-at` only** (not `sky-quiet-until`). Chrome boots on **`about:blank`** (override with `FLIGHT_CHROME_BOOT_URL`). Native boot to Skyscanner home re-armed PerimeterX on every hang restart (uuid timestamp ≈ chrome-restarted-at). During cold, keepalive may soft-touch an existing home but **never** CDP-goto Sky (`cold_chrome_no_goto`). Dated deep-links stay refused until cold ends. Same-scrape park-from-blank then deep-link is refused (`refused_fresh_park`).
 
 ## What still breaks after long idle (honest)
 

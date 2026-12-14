@@ -19,7 +19,7 @@ const {
   readWallClearedGen,
   waitForX11HoldClear,
 } = require('../browser/perimeterx');
-const { noteSkyscannerBlocked } = require('../warm');
+const { noteSkyscannerBlocked, noteSkyscannerWallPresent } = require('../warm');
 const { skyTabMatchesSearch } = require('../browser/skyPace');
 const {
   acquireSkyNav,
@@ -596,8 +596,8 @@ async function scrapeSkyscanner(req, config) {
             /* ignore */
           }
           endedOnWall = true;
-          noteSkyscannerBlocked();
-          noteWallQuiet();
+          // Existing wall: Hold clears it. Do not notePxFailure / re-arm 4h burn streak.
+          noteSkyscannerWallPresent();
           return [];
         }
         skyRoutineStep('pre_no_wall', 'ok', { url: String(earlyUrl).slice(0, 120) });

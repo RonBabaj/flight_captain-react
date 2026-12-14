@@ -491,6 +491,51 @@ class TestPxX11HoldReplay(unittest.TestCase):
             self.m.captcha_document_focus = orig_doc
             self.m.time.sleep = orig_sleep
 
+    def test_focus_err_is_cdp_hang(self):
+        self.assertTrue(self.m._focus_err_is_cdp_hang({"ok": False, "cdp_hang": True}))
+        self.assertTrue(self.m._focus_err_is_cdp_hang({"ok": False, "err": "timeout"}))
+        self.assertTrue(
+            self.m._focus_err_is_cdp_hang({"ok": False, "err": "TimeoutExpired: timed out"})
+        )
+        self.assertFalse(self.m._focus_err_is_cdp_hang({"ok": True, "hasFocus": True}))
+        self.assertFalse(self.m._focus_err_is_cdp_hang({"ok": False, "reason": "captcha_tabs=0"}))
+
+    def test_ensure_focus_aborts_on_cdp_hang(self):
+        calls = {"n": 0}
+        orig_activate = self.m.activate_tab
+        orig_focus = self.m.focus_flight_chrome
+        orig_doc = self.m.captcha_document_focus
+        orig_sleep = self.m.time.sleep
+
+        def fake_activate(cdp, tab_id):  # noqa: ARG001
+            calls["n"] += 1
+
+        def fake_focus(display, wid=None):  # noqa: ARG001
+            return wid or "1"
+
+        def fake_doc_focus(cdp):  # noqa: ARG001
+            return {"ok": False, "cdp_hang": True, "err": "timeout"}
+
+        orig_click = self.m._xdotool_click_content
+        try:
+            self.m.activate_tab = fake_activate
+            self.m.focus_flight_chrome = fake_focus
+            self.m.captcha_document_focus = fake_doc_focus
+            self.m._xdotool_click_content = lambda *a, **k: None
+            self.m.time.sleep = lambda _s: None
+            out = self.m.ensure_captcha_document_focus(
+                "http://cdp", "tab1", ":99", "16777218", attempts=3
+            )
+            self.assertTrue(out.get("cdp_hang"))
+            # Must not burn all 3 attempts when CDP is hung.
+            self.assertEqual(calls["n"], 1)
+        finally:
+            self.m.activate_tab = orig_activate
+            self.m.focus_flight_chrome = orig_focus
+            self.m.captcha_document_focus = orig_doc
+            self.m._xdotool_click_content = orig_click
+            self.m.time.sleep = orig_sleep
+
 
 if __name__ == "__main__":
     unittest.main()

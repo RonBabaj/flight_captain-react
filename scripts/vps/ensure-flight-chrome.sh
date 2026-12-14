@@ -166,20 +166,22 @@ mark_flight_chrome_restarted() {
   log "chrome-restarted-at stamped cold_ms=${cold_ms} (no quiet — keepalive may warm home; cleared sky-last-nav+touched+reloaded)"
 }
 
-# Boot on bare Skyscanner home via normal Chrome navigation — not about:blank.
-# Playwright CDP goto(home) ~20–90s after a cold restart re-armed PerimeterX
-# (captcha-v2 after #316 allowDuringCold park). Native startup URL keeps cookies
-# warm without an automated goto during the cold window.
+# Boot on about:blank — NOT Skyscanner home.
+# Native startup to https://www.skyscanner.fr/ re-armed PerimeterX on every Chrome
+# restart (uuid 940c2150 at 2026-12-14T06:14:11Z, same second as watchdog restart
+# after CDP hang). Playwright CDP goto(home) during cold also PX'd (#316/#321);
+# native boot to Sky is the same navigation class. Keep cookies via sticky profile;
+# keepalive soft-touch / post-cold governed goto warms home after cold ends.
 #
 # Drop session restore files only (keep Cookies / Login Data). Sticky profile
-# otherwise reopens captcha-v2 tabs from the last crash/kill and skips the boot URL.
+# otherwise reopens captcha-v2 tabs from the last crash/kill.
 if [[ -d "${PROFILE}/Default" ]]; then
   rm -f "${PROFILE}/Default/Current Session" "${PROFILE}/Default/Current Tabs" \
     "${PROFILE}/Default/Last Session" "${PROFILE}/Default/Last Tabs" 2>/dev/null || true
   rm -rf "${PROFILE}/Default/Sessions" 2>/dev/null || true
   log "cleared Chrome session restore tabs (cookies kept)"
 fi
-SKY_BOOT_URL="${FLIGHT_CHROME_BOOT_URL:-https://www.skyscanner.fr/}"
+SKY_BOOT_URL="${FLIGHT_CHROME_BOOT_URL:-about:blank}"
 # PerimeterX captcha-v2 paints its Hold widget with WebGL. On Xvfb :99 the GPU
 # blocklist leaves webgl=false and #px-captcha height 0 — Hold then times
 # perfectly but never clears. SwiftShader via ANGLE restores a software WebGL.
