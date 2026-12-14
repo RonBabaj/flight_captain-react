@@ -15,55 +15,19 @@ const {
 } = require('./kiwiUrl');
 
 /**
- * Drop sticky Kiwi *route* SPA keys only.
- * Full localStorage/IDB wipe also erased Fingerprint.com visitor trust → search
- * shell stayed on perpetual "Loading" with zero skypicker/umbrella XHR
- * (TLV–VIE live probe 2026-12-14). Preserve fp / botd / visitor keys.
- */
-async function clearKiwiSpaState(page) {
-  try {
-    await page.evaluate(() => {
-      const routeKey = (k) =>
-        /origin|destination|search|results|itinerar|route|place|slug|city|airport|booking|selected/i.test(
-          String(k || ''),
-        );
-      const trustKey = (k) =>
-        /fp|finger|_fs|botd|visitor|trust|_iidt|auth|session|cookie|consent/i.test(String(k || ''));
-      const scrub = (store) => {
-        try {
-          const keys = [];
-          for (let i = 0; i < store.length; i++) keys.push(store.key(i));
-          for (const k of keys) {
-            if (!k || trustKey(k) || !routeKey(k)) continue;
-            try {
-              store.removeItem(k);
-            } catch {
-              /* ignore */
-            }
-          }
-        } catch {
-          /* ignore */
-        }
-      };
-      scrub(localStorage);
-      scrub(sessionStorage);
-    });
-  } catch {
-    /* ignore */
-  }
-}
-
-/**
- * Kill sticky Kiwi React route state left by a prior destination on shared CDP.
+ * Reset the Kiwi document without touching storage.
+ *
+ * Prior localStorage/sessionStorage/IDB clears (even "route-only" scrubs) poisoned
+ * Fingerprint.com visitor trust → perpetual Loading shell with zero
+ * skypicker/umbrella XHR (TLV–VIE 2026-12-14). about:blank alone clears in-memory
+ * React route state for the next results goto; cookies + Fingerprint keys stay.
  *
  * Critical: about:blank must fully settle before the results goto. A timed-out
  * blank with waitUntil=domcontentloaded leaves the navigation in-flight; the
  * next page.goto(results) then gets "interrupted by another navigation to
- * about:blank" and lands empty — seen as kiwi=0 / "layout or empty route"
- * while Sky quiet/burn correctly skipped Skyscanner (serial CDP, kiwi first).
+ * about:blank" and lands empty.
  */
 async function resetKiwiDocument(page, config) {
-  await clearKiwiSpaState(page);
   const blankTimeout = Math.min(12_000, Number(config.navigationTimeoutMs) || 30_000);
   const isBlank = () => {
     try {
@@ -97,7 +61,6 @@ async function resetKiwiDocument(page, config) {
       /* ignore */
     }
   }
-  await clearKiwiSpaState(page);
 }
 
 async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
@@ -111,6 +74,19 @@ async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
   }
 
   await resetKiwiDocument(page, config);
+  // Soft-warm homepage first so Fingerprint Soft Challenge can settle and fire
+  // search XHR on the subsequent results URL (blank→results alone stayed Loading).
+  try {
+    await page.goto('https://www.kiwi.com/en/', {
+      waitUntil: 'domcontentloaded',
+      timeout: Math.min(25_000, Number(config.navigationTimeoutMs) || 30_000),
+    });
+    const { dismissCookieBanners } = require('./cookies');
+    await dismissCookieBanners(page).catch(() => {});
+    await page.waitForTimeout(1500);
+  } catch {
+    /* continue to results */
+  }
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
     if (i > 0) {
