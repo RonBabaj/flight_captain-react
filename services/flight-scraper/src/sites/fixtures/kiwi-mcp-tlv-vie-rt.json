@@ -1,0 +1,88 @@
+{
+  "query": "TLV \u2192 VIE return",
+  "currency": "EUR",
+  "passengers": {
+    "adults": 1,
+    "children": 0,
+    "infants": 0
+  },
+  "resultsCount": 1,
+  "itineraries": [
+    {
+      "id": "rt-sample",
+      "tripType": "return",
+      "price": 129.0,
+      "priceFormatted": "129 EUR",
+      "totalDurationSeconds": 27000,
+      "bookingUrl": "https://kiwi.com/u/roundtripdemo",
+      "imageId": "vienna_at",
+      "baggage": {
+        "personalItem": 1,
+        "cabinBag": 0,
+        "checkedBag": 0
+      },
+      "outbound": {
+        "from": "TLV",
+        "to": "VIE",
+        "departureTime": "2027-01-20T10:30:00",
+        "arrivalTime": "2027-01-20T13:15:00",
+        "durationSeconds": 13500,
+        "stops": 0,
+        "route": [
+          "TLV",
+          "VIE"
+        ],
+        "cabinClass": "Economy",
+        "segments": [
+          {
+            "from": "TLV",
+            "to": "VIE",
+            "fromCity": "Tel Aviv",
+            "toCity": "Vienna",
+            "fromName": "Ben Gurion",
+            "toName": "Vienna International Airport",
+            "fromCountry": "Israel",
+            "toCountry": "Austria",
+            "departureTime": "2027-01-20T10:30:00",
+            "arrivalTime": "2027-01-20T13:15:00",
+            "durationSeconds": 13500,
+            "carrier": "BZ",
+            "carrierName": "Blue Bird Airways",
+            "flightNumber": "BZ316",
+            "cabinClass": "Economy"
+          }
+        ]
+      },
+      "inbound": {
+        "from": "VIE",
+        "to": "TLV",
+        "departureTime": "2027-01-27T11:00:00",
+        "arrivalTime": "2027-01-27T15:45:00",
+        "durationSeconds": 13500,
+        "stops": 0,
+        "route": [
+          "VIE",
+          "TLV"
+        ],
+        "cabinClass": "Economy",
+        "segments": [
+          {
+            "from": "VIE",
+            "to": "TLV",
+            "fromCity": "Vienna",
+            "toCity": "Tel Aviv",
+            "departureTime": "2027-01-27T11:00:00",
+            "arrivalTime": "2027-01-27T15:45:00",
+            "durationSeconds": 13500,
+            "carrier": "BZ",
+            "carrierName": "Blue Bird Airways",
+            "flightNumber": "BZ317",
+            "cabinClass": "Economy"
+          }
+        ]
+      }
+    }
+  ],
+  "searchTimeMs": 1,
+  "error": null
+}

@@ -1,0 +1,108 @@
+{
+  "query": "TLV \u2192 VIE on 20/01/2027, 1 adult, economy",
+  "currency": "EUR",
+  "passengers": {
+    "adults": 1,
+    "children": 0,
+    "infants": 0
+  },
+  "resultsCount": 15,
+  "itineraries": [
+    {
+      "id": "100719ef5166000051460cdb_0",
+      "tripType": "oneway",
+      "price": 129.0,
+      "priceFormatted": "129 EUR",
+      "totalDurationSeconds": 13500,
+      "bookingUrl": "https://kiwi.com/u/kkwkkhfunj",
+      "imageId": "vienna_at",
+      "baggage": {
+        "personalItem": 1,
+        "cabinBag": 0,
+        "checkedBag": 0
+      },
+      "outbound": {
+        "from": "TLV",
+        "to": "VIE",
+        "departureTime": "2027-01-20T10:30:00",
+        "arrivalTime": "2027-01-20T13:15:00",
+        "durationSeconds": 13500,
+        "stops": 0,
+        "route": [
+          "TLV",
+          "VIE"
+        ],
+        "cabinClass": "Economy",
+        "segments": [
+          {
+            "from": "TLV",
+            "to": "VIE",
+            "fromCity": "Tel Aviv",
+            "toCity": "Vienna",
+            "fromName": "Ben Gurion",
+            "toName": "Vienna International Airport",
+            "fromCountry": "Israel",
+            "toCountry": "Austria",
+            "departureTime": "2027-01-20T10:30:00",
+            "arrivalTime": "2027-01-20T13:15:00",
+            "durationSeconds": 13500,
+            "carrier": "BZ",
+            "carrierName": "Blue Bird Airways",
+            "flightNumber": "BZ316",
+            "cabinClass": "Economy"
+          }
+        ]
+      },
+      "inbound": null
+    },
+    {
+      "id": "100719ef51660000d04c24c9_0",
+      "tripType": "oneway",
+      "price": 135.0,
+      "priceFormatted": "135 EUR",
+      "totalDurationSeconds": 14100,
+      "bookingUrl": "https://kiwi.com/u/5pbp6ukxck",
+      "imageId": "vienna_at",
+      "baggage": {
+        "personalItem": 1,
+        "cabinBag": 1,
+        "checkedBag": 0
+      },
+      "outbound": {
+        "from": "TLV",
+        "to": "VIE",
+        "departureTime": "2027-01-20T16:15:00",
+        "arrivalTime": "2027-01-20T19:10:00",
+        "durationSeconds": 14100,
+        "stops": 0,
+        "route": [
+          "TLV",
+          "VIE"
+        ],
+        "cabinClass": "Economy",
+        "segments": [
+          {
+            "from": "TLV",
+            "to": "VIE",
+            "fromCity": "Tel Aviv",
+            "toCity": "Vienna",
+            "fromName": "Ben Gurion",
+            "toName": "Vienna International Airport",
+            "fromCountry": "Israel",
+            "toCountry": "Austria",
+            "departureTime": "2027-01-20T16:15:00",
+            "arrivalTime": "2027-01-20T19:10:00",
+            "durationSeconds": 14100,
+            "carrier": "LY",
+            "carrierName": "El Al Israel Airlines",
+            "flightNumber": "LY363",
+            "cabinClass": "Economy"
+          }
+        ]
+      },
+      "inbound": null
+    }
+  ],
+  "searchTimeMs": 380,
+  "error": null
+}

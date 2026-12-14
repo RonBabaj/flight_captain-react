@@ -3,6 +3,7 @@
 const { withPage, runWithRetries } = require('./shared');
 const { attachJsonCapture } = require('./jsonCapture');
 const { scrapeKiwiTequila } = require('./tequila');
+const { scrapeKiwiMcp } = require('./kiwiMcp');
 const { offerTemplate, segmentsFromRoundTripClocks } = require('../normalize');
 const { parseRoundTripHm } = require('../localTime');
 const { pageLooksBlocked } = require('../browser/botWall');
@@ -79,6 +80,24 @@ async function scrapeKiwi(req, config) {
   }
   if (config.tequilaKey) {
     return scrapeKiwiTequila(req, config);
+  }
+  // Public Kiwi MCP (default): keyless search-flight → same offer shape as browser scrape.
+  // Browser CDP fallback is opt-in only (expensive / competes with Skyscanner for Chrome).
+  if (config.useKiwiMcp !== false) {
+    const mcp = await scrapeKiwiMcp(req, config);
+    if (mcp.offers?.length) {
+      console.log(`[flight-scraper] kiwi via=mcp offers=${mcp.offers.length}`);
+      return mcp;
+    }
+    if (!config.kiwiMcpFallbackBrowser) {
+      console.log(
+        `[flight-scraper] kiwi via=mcp empty (${String(mcp.error || 'no offers').slice(0, 140)}) — browser fallback off`,
+      );
+      return mcp;
+    }
+    console.log(
+      `[flight-scraper] kiwi via=mcp empty (${String(mcp.error || 'no offers').slice(0, 120)}) — falling back to browser`,
+    );
   }
   const url = kiwiSearchUrl(req);
   let lastHref = '';
