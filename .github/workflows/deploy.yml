@@ -162,10 +162,10 @@ jobs:
             return 0
           }
 
+          # Only JSON health endpoints — fly-fix.com/api/health is the SPA HTML shell.
           URLS=(
             "https://api.fly-fix.com/health"
             "https://api.fly-fix.com/api/health"
-            "https://fly-fix.com/api/health"
           )
 
           for i in $(seq 1 90); do
