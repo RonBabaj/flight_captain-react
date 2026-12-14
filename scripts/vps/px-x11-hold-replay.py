@@ -1354,6 +1354,22 @@ def xdotool(*args, display=DEFAULT_DISPLAY):
     subprocess.check_call(["xdotool", *map(str, args)], env=env)
 
 
+def xdotool_batch(tokens: list[str], display=DEFAULT_DISPLAY) -> None:
+    """One xdotool process for a whole gesture.
+
+    Spawning xdotool once per mousemove cost ~1s on the loaded VPS (46 moves
+    stretched a 981ms approach to ~27s). Chained commands in one process do
+    ten moves in ~0.3s.
+    """
+    if not tokens:
+        return
+    if "--sync" in tokens:
+        raise RuntimeError("refusing xdotool --sync")
+    env = os.environ.copy()
+    env["DISPLAY"] = display
+    subprocess.check_call(["xdotool", *tokens], env=env)
+
+
 def sleep_until(t_start_wall: float, offset_ms: float):
     target = t_start_wall + (offset_ms / 1000.0)
     while True:
@@ -1564,47 +1580,56 @@ def inject(plan, display=DEFAULT_DISPLAY) -> dict:
     down_wall = up_wall = None
     down_at = None
     try:
+        # Approach + button-down in one process, spaced by the gold deltas.
+        # Hold is then a Python sleep from the actual DOWN so a slow approach
+        # cannot shrink the press.
+        approach_tokens: list[str] = []
+        prev_t = t0
+        down_xy = None
+        up_step = None
         for kind, t, x, y in plan["steps"]:
-            offset = t - t0
-            if kind == "up" and down_at is not None:
-                # Hold from *actual* DOWN, not absolute plan clock. Slow approach
-                # (X11 stalls while FB Chrome is SIGSTOP'd on the same DISPLAY)
-                # used to leave hold offsets already in the past → mouseup in ~300ms
-                # (hold_ratio≈0.04) and cleared:false despite gold geometry.
-                target = down_at + (gold_hold_ms / 1000.0)
-                while True:
-                    rem = target - time.perf_counter()
-                    if rem <= 0:
-                        break
-                    if rem > 0.002:
-                        time.sleep(rem - 0.001)
-                    else:
-                        while time.perf_counter() < target:
-                            pass
-                        break
-            else:
-                sleep_until(wall0, offset)
+            if kind == "up":
+                up_step = (t, x, y)
+                continue
+            gap_s = max(0.0, (t - prev_t) / 1000.0)
+            if approach_tokens and gap_s >= 0.005:
+                approach_tokens.extend(["sleep", f"{gap_s:.3f}"])
             xi, yi = int(round(x)), int(round(y))
-            if kind == "move":
-                xdotool("mousemove", "--", xi, yi, display=display)
-            elif kind == "down":
-                xdotool("mousemove", "--", xi, yi, display=display)
-                xdotool("mousedown", "1", display=display)
-                down_at = time.perf_counter()
-                down_wall = (down_at - wall0) * 1000
-                log(f"DOWN {xi},{yi} at +{offset}ms wall+{down_wall:.1f}ms")
-            elif kind == "up":
-                xdotool("mousemove", "--", xi, yi, display=display)
-                xdotool("mouseup", "1", display=display)
-                up_wall = (time.perf_counter() - wall0) * 1000
-                hold_actual = (up_wall - down_wall) if down_wall is not None else None
-                if hold_actual is not None:
-                    log(
-                        f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms "
-                        f"hold_actual_ms={hold_actual:.1f}"
-                    )
+            approach_tokens.extend(["mousemove", "--", str(xi), str(yi)])
+            if kind == "down":
+                approach_tokens.extend(["mousedown", "1"])
+                down_xy = (xi, yi, t - t0)
+            prev_t = t
+        xdotool_batch(approach_tokens, display=display)
+        down_at = time.perf_counter()
+        down_wall = (down_at - wall0) * 1000
+        if down_xy is not None:
+            log(f"DOWN {down_xy[0]},{down_xy[1]} at +{down_xy[2]}ms wall+{down_wall:.1f}ms")
+        if up_step is not None and down_at is not None:
+            target = down_at + (gold_hold_ms / 1000.0)
+            while True:
+                rem = target - time.perf_counter()
+                if rem <= 0:
+                    break
+                if rem > 0.002:
+                    time.sleep(rem - 0.001)
                 else:
-                    log(f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms")
+                    while time.perf_counter() < target:
+                        pass
+                    break
+            _ut, ux, uy = up_step
+            xi, yi = int(round(ux)), int(round(uy))
+            xdotool_batch(["mousemove", "--", str(xi), str(yi), "mouseup", "1"], display=display)
+            up_wall = (time.perf_counter() - wall0) * 1000
+            hold_actual = (up_wall - down_wall) if down_wall is not None else None
+            offset = _ut - t0
+            if hold_actual is not None:
+                log(
+                    f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms "
+                    f"hold_actual_ms={hold_actual:.1f}"
+                )
+            else:
+                log(f"UP {xi},{yi} at +{offset}ms wall+{up_wall:.1f}ms")
     finally:
         if paused:
             _signal_pids(paused, signal.SIGCONT)
