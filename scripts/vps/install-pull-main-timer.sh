@@ -27,7 +27,12 @@ Type=oneshot
 User=root
 WorkingDirectory=${APP_ROOT}
 ExecStart=${SCRIPT}
-Nice=10
+# Nice=10 left `go build -o flyfix-api` at ~5% CPU for 45+ minutes on
+# 2026-12-14 while other Chrome on this host ran. Do not deprioritize
+# the rollout below that work.
+Nice=0
+IOSchedulingClass=best-effort
+IOSchedulingPriority=4
 
 [Install]
 WantedBy=multi-user.target

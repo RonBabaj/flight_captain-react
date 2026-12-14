@@ -49,6 +49,18 @@ if [[ "$LOCAL" == "$REMOTE" ]]; then
 fi
 
 log "updating ${LOCAL:0:12} → ${REMOTE:0:12}"
+changed="$(git diff --name-only "$LOCAL" "$REMOTE" || true)"
+needs_frontend=0
+needs_api=0
+needs_scraper=0
+while IFS= read -r path; do
+  case "$path" in
+    frontend/*) needs_frontend=1 ;;
+    backend/*) needs_api=1 ;;
+    services/flight-scraper/*) needs_scraper=1 ;;
+  esac
+done <<<"$changed"
+log "rebuild frontend=$needs_frontend api=$needs_api scraper=$needs_scraper"
 git checkout -f main
 git reset --hard origin/main
 
@@ -59,10 +71,16 @@ SHA="$(git rev-parse HEAD)"
 printf '%s\n' "$SHA" >"${STATE_DIR}/git-sha"
 log "git landed — stamped git-sha=$SHA (build continues)"  # stamp-after-git heal marker
 
-cd frontend
-npm ci || { rm -rf node_modules && npm ci; }
-EXPO_PUBLIC_API_BASE_URL=https://api.fly-fix.com npm run build
-cd ..
+# frontend/node_modules is tracked (~25k files). A full reset already rewrites
+# it. npm ci on top of that is only needed when frontend sources changed.
+if [[ "$needs_frontend" == "1" ]]; then
+  cd frontend
+  npm ci || { rm -rf node_modules && npm ci; }
+  EXPO_PUBLIC_API_BASE_URL=https://api.fly-fix.com npm run build
+  cd ..
+else
+  log "frontend unchanged — skip npm ci and web build"
+fi
 
 if [[ -x scripts/vps/ensure-flight-chrome.sh ]]; then
   if [[ "${FLIGHT_CHROME_SKIP_IF_UP:-1}" == "1" ]] && curl -sf --max-time 2 http://127.0.0.1:9223/json/version >/dev/null; then
@@ -75,7 +93,32 @@ if [[ -x scripts/vps/install-flight-chrome-watchdog.sh ]]; then
   sudo scripts/vps/install-flight-chrome-watchdog.sh || true
 fi
 
-docker compose build
+# backend/Dockerfile does `COPY . .` before `go build`, so any backend edit
+# reruns the compile. Skip images whose context did not change. A niced
+# `go build` on this box sat at ~5% CPU for 45+ minutes while other Chrome
+# processes ran; cap each attempt at 20 minutes and retry once.
+build_args=()
+[[ "$needs_api" == "1" ]] && build_args+=(flyfix-api)
+[[ "$needs_frontend" == "1" ]] && build_args+=(flyfix-frontend)
+[[ "$needs_scraper" == "1" ]] && build_args+=(flight-scraper)
+if [[ ${#build_args[@]} -eq 0 ]]; then
+  log "no image inputs changed — skip docker compose build"
+else
+  build_ok=0
+  for attempt in 1 2; do
+    log "docker compose build attempt ${attempt}/2: ${build_args[*]}"
+    if timeout --signal=TERM 20m docker compose build "${build_args[@]}"; then
+      build_ok=1
+      break
+    fi
+    log "docker compose build attempt ${attempt} failed or exceeded 20m"
+    pkill -f 'go build -o flyfix-api' 2>/dev/null || true
+  done
+  if [[ "$build_ok" != "1" ]]; then
+    log "docker compose build failed after 2 attempts"
+    exit 1
+  fi
+fi
 docker compose up -d --remove-orphans
 sleep 3
 if ! docker ps --format '{{.Names}}' | grep -qx flight-scraper \
