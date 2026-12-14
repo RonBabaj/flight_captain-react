@@ -1,6 +1,6 @@
 'use strict';
 
-const { withPage, runWithRetries, gotoAndSettle } = require('./shared');
+const { withPage, runWithRetries } = require('./shared');
 const { attachJsonCapture } = require('./jsonCapture');
 const { scrapeKiwiTequila } = require('./tequila');
 const { offerTemplate, segmentsFromRoundTripClocks } = require('../normalize');
@@ -15,55 +15,19 @@ const {
 } = require('./kiwiUrl');
 
 /**
- * Drop sticky Kiwi *route* SPA keys only.
- * Full localStorage/IDB wipe also erased Fingerprint.com visitor trust → search
- * shell stayed on perpetual "Loading" with zero skypicker/umbrella XHR
- * (TLV–VIE live probe 2026-12-14). Preserve fp / botd / visitor keys.
- */
-async function clearKiwiSpaState(page) {
-  try {
-    await page.evaluate(() => {
-      const routeKey = (k) =>
-        /origin|destination|search|results|itinerar|route|place|slug|city|airport|booking|selected/i.test(
-          String(k || ''),
-        );
-      const trustKey = (k) =>
-        /fp|finger|_fs|botd|visitor|trust|_iidt|auth|session|cookie|consent/i.test(String(k || ''));
-      const scrub = (store) => {
-        try {
-          const keys = [];
-          for (let i = 0; i < store.length; i++) keys.push(store.key(i));
-          for (const k of keys) {
-            if (!k || trustKey(k) || !routeKey(k)) continue;
-            try {
-              store.removeItem(k);
-            } catch {
-              /* ignore */
-            }
-          }
-        } catch {
-          /* ignore */
-        }
-      };
-      scrub(localStorage);
-      scrub(sessionStorage);
-    });
-  } catch {
-    /* ignore */
-  }
-}
-
-/**
- * Kill sticky Kiwi React route state left by a prior destination on shared CDP.
+ * Reset the Kiwi document without touching storage.
+ *
+ * Prior localStorage/sessionStorage/IDB clears (even "route-only" scrubs) poisoned
+ * Fingerprint.com visitor trust → perpetual Loading shell with zero
+ * skypicker/umbrella XHR (TLV–VIE 2026-12-14). about:blank alone clears in-memory
+ * React route state for the next results goto; cookies + Fingerprint keys stay.
  *
  * Critical: about:blank must fully settle before the results goto. A timed-out
  * blank with waitUntil=domcontentloaded leaves the navigation in-flight; the
  * next page.goto(results) then gets "interrupted by another navigation to
- * about:blank" and lands empty — seen as kiwi=0 / "layout or empty route"
- * while Sky quiet/burn correctly skipped Skyscanner (serial CDP, kiwi first).
+ * about:blank" and lands empty.
  */
 async function resetKiwiDocument(page, config) {
-  await clearKiwiSpaState(page);
   const blankTimeout = Math.min(12_000, Number(config.navigationTimeoutMs) || 30_000);
   const isBlank = () => {
     try {
@@ -97,7 +61,6 @@ async function resetKiwiDocument(page, config) {
       /* ignore */
     }
   }
-  await clearKiwiSpaState(page);
 }
 
 async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
@@ -110,23 +73,46 @@ async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
     candidates.push(url.replace(/czechia/gi, 'czech-republic'));
   }
 
-  await resetKiwiDocument(page, config);
+  // Soft Challenge (_fs-ch) never reaches domcontentloaded — use commit.
+  // Do NOT about:blank first: blank→results left Loading forever; live probe
+  // succeeded with home dwell → results (no blank).
+  const navTimeout = Math.max(Number(config.navigationTimeoutMs) || 45_000, 60_000);
+  const { dismissCookieBanners } = require('./cookies');
+  const gotoCommit = async (href, settleMs = 1500) => {
+    await page.goto(href, { waitUntil: 'commit', timeout: navTimeout });
+    await dismissCookieBanners(page).catch(() => {});
+    try {
+      await page.mouse.move(180 + Math.random() * 40, 220 + Math.random() * 40);
+    } catch {
+      /* ignore */
+    }
+    if (typeof opts.ready === 'function' && (await opts.ready())) return;
+    await page.waitForTimeout(settleMs);
+  };
+  try {
+    await gotoCommit('https://www.kiwi.com/en/', 8000);
+    await waitUntil(page, async () => !(await kiwiSoftChallengePresent(page)), {
+      timeoutMs: 45_000,
+      intervalMs: 500,
+    });
+  } catch {
+    /* continue to results */
+  }
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
-    if (i > 0) {
-      await resetKiwiDocument(page, config);
+    try {
+      await gotoCommit(candidate, Math.min(4000, Number(config.settleMs) || 2000));
+    } catch {
+      /* try next / hard path */
     }
-    await gotoAndSettle(page, candidate, config, { ready: opts.ready });
     if (kiwiPathLooksCorrect(page.url(), req) || /\/search\/results\//i.test(page.url())) {
       return page.url();
     }
   }
-  // Hard reload after a blank reset — prior destination (e.g. MAD) was surviving
-  // localStorage-only clears and rewriting TLV→CJU into destination=madrid-spain.
+  // Last resort only: blank then results (sticky SPA wrong city).
   try {
     await resetKiwiDocument(page, config);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs });
-    await page.waitForTimeout(Math.min(2000, config.settleMs || 2000));
+    await gotoCommit(url, Math.min(2000, config.settleMs || 2000));
   } catch {
     /* ignore */
   }
@@ -189,28 +175,32 @@ async function scrapeKiwi(req, config) {
         return fromNetwork.slice(0, config.maxOffersPerSite);
       }
 
-      // Poll XHR — Soft Challenge / slow umbrella can take well past 8s; also
-      // detect perpetual Loading with zero search API traffic.
-      await waitUntil(page, jsonReady, { timeoutMs: 20000, intervalMs: 250 });
+      // Fingerprint Soft Challenge (_fs-ch / "verifying your browser") blocks
+      // umbrella XHR for 30–60s+; live probe only saw SearchReturnItinerariesQuery
+      // after challenge post-back. Wait it out before declaring empty.
+      const softCh = await kiwiSoftChallengePresent(page);
+      const xhrWaitMs = softCh || (await kiwiSearchShellStalled(page)) ? 90_000 : 25_000;
+      if (softCh) {
+        console.log(
+          `[flight-scraper] kiwi Soft Challenge present — waiting up to ${xhrWaitMs}ms for umbrella XHR`,
+        );
+      }
+      await waitUntil(page, jsonReady, { timeoutMs: xhrWaitMs, intervalMs: 400 });
       fromNetwork = fromCaptured();
       if (fromNetwork.length > 0) {
         return fromNetwork.slice(0, config.maxOffersPerSite);
       }
 
-      // Shell loaded, dates OK, but no umbrella/skypicker XHR — Soft Challenge /
-      // bot gate. Soft reload once *without* wiping Fingerprint storage.
-      if (await kiwiSearchShellStalled(page)) {
+      // Soft Challenge still settling — do NOT reload (interrupts _fs-ch). Extra wait.
+      if (await kiwiSoftChallengePresent(page) || (await kiwiSearchShellStalled(page))) {
         console.log(
-          `[flight-scraper] kiwi search shell stalled (Loading, no XHR) href=${String(lastHref).slice(0, 120)} — soft reload`,
+          `[flight-scraper] kiwi Soft Challenge/Loading still active href=${String(lastHref).slice(0, 120)} — extra wait (no reload)`,
         );
-        try {
-          await page.reload({ waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs });
-          const { dismissCookieBanners } = require('./cookies');
-          await dismissCookieBanners(page).catch(() => {});
-        } catch {
-          /* ignore */
-        }
-        await waitUntil(page, jsonReady, { timeoutMs: 25000, intervalMs: 250 });
+        await waitUntil(page, async () => !(await kiwiSoftChallengePresent(page)), {
+          timeoutMs: 60_000,
+          intervalMs: 500,
+        });
+        await waitUntil(page, jsonReady, { timeoutMs: 90_000, intervalMs: 400 });
         fromNetwork = fromCaptured();
         if (fromNetwork.length > 0) {
           return fromNetwork.slice(0, config.maxOffersPerSite);
@@ -394,6 +384,23 @@ async function kiwiSearchShellStalled(page) {
       if (cards > 0) return false;
       const text = (document.body && document.body.innerText) || '';
       return /\bLoading\b/i.test(text) || /price alerts/i.test(text);
+    });
+  } catch {
+    return false;
+  }
+}
+
+/** Fingerprint Soft Challenge interstitial (_fs-ch) / "verifying your browser". */
+async function kiwiSoftChallengePresent(page) {
+  try {
+    return await page.evaluate(() => {
+      const text = ((document.body && document.body.innerText) || '').slice(0, 2000);
+      if (/verifying your browser|checking your browser|just a moment/i.test(text)) return true;
+      const scripts = [...document.scripts].some((s) => /_fs-ch/i.test(s.src || ''));
+      const frames = [...document.querySelectorAll('iframe')].some((f) =>
+        /_fs-ch/i.test(f.src || ''),
+      );
+      return scripts || frames;
     });
   } catch {
     return false;

@@ -17,8 +17,9 @@ function siteEnvCapMs(site) {
           ? 'SCRAPER_EXPEDIA_MAX_MS'
           : '';
   // Sky PX hold+hydrate regularly needs ~180–240s even off cooldown (prod: 232s).
+  // Kiwi Fingerprint Soft Challenge (_fs-ch) + umbrella often needs 90–180s.
   const fallback =
-    site === 'skyscanner' ? 260_000 : site === 'kiwi' ? 120_000 : site === 'expedia' ? 150_000 : 180_000;
+    site === 'skyscanner' ? 260_000 : site === 'kiwi' ? 240_000 : site === 'expedia' ? 150_000 : 180_000;
   if (!envKey) return fallback;
   const raw = process.env[envKey];
   const n = Number(raw || fallback);

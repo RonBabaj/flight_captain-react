@@ -154,38 +154,11 @@ async function gotoSoft(page, url) {
   }
 }
 
-/** Drop sticky Kiwi route SPA keys (preserve Fingerprint / visitor trust). */
+/**
+ * Soft-reset Kiwi warm tab without wiping storage (Fingerprint trust must survive).
+ * Homepage commit + blank if SPA rewrote ?origin=/destination=.
+ */
 async function resetKiwiClientState(page) {
-  try {
-    await page.evaluate(() => {
-      const routeKey = (k) =>
-        /origin|destination|search|results|itinerar|route|place|slug|city|airport|booking|selected/i.test(
-          String(k || ''),
-        );
-      const trustKey = (k) =>
-        /fp|finger|_fs|botd|visitor|trust|_iidt|auth|session|cookie|consent/i.test(String(k || ''));
-      const scrub = (store) => {
-        try {
-          const keys = [];
-          for (let i = 0; i < store.length; i++) keys.push(store.key(i));
-          for (const k of keys) {
-            if (!k || trustKey(k) || !routeKey(k)) continue;
-            try {
-              store.removeItem(k);
-            } catch {
-              /* ignore */
-            }
-          }
-        } catch {
-          /* ignore */
-        }
-      };
-      scrub(localStorage);
-      scrub(sessionStorage);
-    });
-  } catch {
-    /* ignore */
-  }
   try {
     await page.goto('https://www.kiwi.com/en/', { waitUntil: 'commit', timeout: 20_000 });
   } catch {
