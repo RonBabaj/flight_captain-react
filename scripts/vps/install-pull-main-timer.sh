@@ -50,6 +50,11 @@ EOF
 
 sudo systemctl daemon-reload
 sudo systemctl enable --now "$TIMER"
-sudo systemctl start "$SERVICE" || true
+# Do not block on the oneshot. pull-main runs npm ci + a full docker build, and
+# `systemctl start` without --no-block waits for that to finish. Ship's SSH
+# nudge calls this installer first, so a synchronous start pinned the nudge
+# for the whole rebuild (run 49296768388 sat on this step past 40m while the
+# VPS was still on the previous SHA).
+sudo systemctl start --no-block "$SERVICE" || true
 echo "OK: $TIMER enabled (pulls main every ~60s when behind)"
 systemctl list-timers "$TIMER" --no-pager || true
