@@ -15,7 +15,7 @@ var bookingOTAOffersResolver = resolveOTAPartnerOffers
 
 func isOTAScrapedSource(source string) bool {
 	switch strings.ToLower(strings.TrimSpace(source)) {
-	case "skyscanner", "kiwi", "expedia", "multisite", "ota":
+	case "skyscanner", "kiwi", "expedia", "worldairfares", "world_airfares", "world-airfares", "multisite", "ota":
 		return true
 	default:
 		return false
@@ -23,13 +23,13 @@ func isOTAScrapedSource(source string) bool {
 }
 
 // isSellerOTASource is true when the scrape came from a store that sells tickets
-// (Kiwi/Expedia), not a meta-comparison site. Book should open that seller first.
+// (Kiwi/Expedia/World Airfares), not a meta-comparison site. Book should open that seller first.
 func isSellerOTASource(option *FlightOption) bool {
 	if option == nil {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(option.Source)) {
-	case "kiwi", "expedia":
+	case "kiwi", "expedia", "worldairfares", "world_airfares", "world-airfares":
 		return true
 	default:
 		return false

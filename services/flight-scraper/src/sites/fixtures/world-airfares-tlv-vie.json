@@ -1,0 +1,124 @@
+{
+  "searchId": "search_c19cdca23b154299877c33113ad32974",
+  "resultKey": "1A-SO|1B-SO|1E-SO|1L-SO|1T-SO|1G-SO|TLV:VIE:2027-01-20|ADT:1,YTH:0,CHD:0,INF:0,INS:0|b1b118b79620437f8464860a1782b954|False|Y||1",
+  "offers": [
+    {
+      "itineraryId": "1",
+      "airline": "El Al Israel",
+      "airlineCode": "LY",
+      "airlineLogo": "https://assets.worldairfares.com/images/airline/logos/LY.svg",
+      "route": "Ben Gurion International Airport \u2192 Vienna International Airport",
+      "legs": [
+        {
+          "origin": "TLV",
+          "originName": "Ben Gurion International Airport",
+          "destination": "VIE",
+          "destinationName": "Vienna International Airport",
+          "departureDateTime": "2027-01-20T16:15:00",
+          "arrivalDateTime": "2027-01-20T19:10:00",
+          "duration": "3h 55m",
+          "stopCount": 0,
+          "stops": "Direct"
+        }
+      ],
+      "departureDateTime": "2027-01-20T16:15:00",
+      "arrivalDateTime": "2027-01-20T19:10:00",
+      "duration": "3h 55m",
+      "stops": "Direct",
+      "price": {
+        "amount": 122.1,
+        "currency": "GBP",
+        "formattedAmount": "122.10 GBP"
+      },
+      "baggage": "Cabin bag only",
+      "cabinClass": "Economy",
+      "bookingUrl": "https://mcp.worldairfares.com/r/hDAAD41s"
+    },
+    {
+      "itineraryId": "2",
+      "airline": "Hahn Air Systems",
+      "airlineCode": "H1",
+      "airlineLogo": "https://assets.worldairfares.com/images/airline/logos/H1.svg",
+      "route": "Ben Gurion International Airport \u2192 Vienna International Airport",
+      "legs": [
+        {
+          "origin": "TLV",
+          "originName": "Ben Gurion International Airport",
+          "destination": "VIE",
+          "destinationName": "Vienna International Airport",
+          "departureDateTime": "2027-01-20T10:30:00",
+          "arrivalDateTime": "2027-01-20T13:15:00",
+          "duration": "3h 45m",
+          "stopCount": 0,
+          "stops": "Direct"
+        }
+      ],
+      "departureDateTime": "2027-01-20T10:30:00",
+      "arrivalDateTime": "2027-01-20T13:15:00",
+      "duration": "3h 45m",
+      "stops": "Direct",
+      "price": {
+        "amount": 139.2,
+        "currency": "GBP",
+        "formattedAmount": "139.20 GBP"
+      },
+      "baggage": "Cabin bag only",
+      "cabinClass": "Economy",
+      "bookingUrl": "https://mcp.worldairfares.com/r/kNBc3jpX"
+    },
+    {
+      "itineraryId": "3",
+      "airline": "LOT Polish",
+      "airlineCode": "LO",
+      "airlineLogo": "https://assets.worldairfares.com/images/airline/logos/LO.svg",
+      "route": "Ben Gurion International Airport \u2192 Vienna International Airport",
+      "legs": [
+        {
+          "origin": "TLV",
+          "originName": "Ben Gurion International Airport",
+          "destination": "VIE",
+          "destinationName": "Vienna International Airport",
+          "departureDateTime": "2027-01-20T10:45:00",
+          "arrivalDateTime": "2027-01-20T18:40:00",
+          "duration": "8h 55m",
+          "stopCount": 1,
+          "stops": "1 stop"
+        }
+      ],
+      "departureDateTime": "2027-01-20T10:45:00",
+      "arrivalDateTime": "2027-01-20T18:40:00",
+      "duration": "8h 55m",
+      "stops": "1 stop",
+      "price": {
+        "amount": 175.7,
+        "currency": "GBP",
+        "formattedAmount": "175.70 GBP"
+      },
+      "baggage": "Cabin bag only",
+      "cabinClass": "Economy",
+      "bookingUrl": "https://mcp.worldairfares.com/r/wTkZvSGR"
+    }
+  ],
+  "totalResults": 146,
+  "returnedResults": 5,
+  "searchSummary": {
+    "tripType": "one-way",
+    "passengerCount": 1,
+    "cabinClass": "Economy",
+    "routes": [
+      "TLV \u2192 VIE"
+    ],
+    "passengers": {
+      "adults": 1,
+      "children": 0,
+      "infants": 0,
+      "totalPassengers": 1
+    }
+  },
+  "currency": "GBP",
+  "currentPage": 1,
+  "pageSize": 5,
+  "totalPages": 30,
+  "hasMoreResults": true,
+  "appliedFilters": null
+}

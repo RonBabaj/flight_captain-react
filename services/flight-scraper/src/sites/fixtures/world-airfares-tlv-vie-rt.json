@@ -1,0 +1,72 @@
+{
+  "searchId": "search_b91198932ee8430aa287a5a778c31b05",
+  "resultKey": "1A-SO|1B-SO|1E-SO|1L-SO|1T-SO|1G-SO|TLV:VIE:2027-01-20,VIE:TLV:2027-01-27|ADT:1,YTH:0,CHD:0,INF:0,INS:0|1057f95fb0ed4dacb80c6a811765f0f4|False|Y||1",
+  "offers": [
+    {
+      "itineraryId": "1",
+      "airline": "El Al Israel",
+      "airlineCode": "LY",
+      "airlineLogo": "https://assets.worldairfares.com/images/airline/logos/LY.svg",
+      "route": "Ben Gurion International Airport \u2192 Vienna International Airport \u2192 Ben Gurion International Airport",
+      "legs": [
+        {
+          "origin": "TLV",
+          "originName": "Ben Gurion International Airport",
+          "destination": "VIE",
+          "destinationName": "Vienna International Airport",
+          "departureDateTime": "2027-01-20T16:15:00",
+          "arrivalDateTime": "2027-01-20T19:10:00",
+          "duration": "3h 55m",
+          "stopCount": 0,
+          "stops": "Direct"
+        },
+        {
+          "origin": "VIE",
+          "originName": "Vienna International Airport",
+          "destination": "TLV",
+          "destinationName": "Ben Gurion International Airport",
+          "departureDateTime": "2027-01-27T20:25:00",
+          "arrivalDateTime": "2027-01-28T00:55:00",
+          "duration": "3h 30m",
+          "stopCount": 0,
+          "stops": "Direct"
+        }
+      ],
+      "departureDateTime": "2027-01-20T16:15:00",
+      "arrivalDateTime": "2027-01-28T00:55:00",
+      "duration": "7h 25m",
+      "stops": "Direct",
+      "price": {
+        "amount": 230.2,
+        "currency": "GBP",
+        "formattedAmount": "230.20 GBP"
+      },
+      "baggage": "Cabin bag only",
+      "cabinClass": "Economy",
+      "bookingUrl": "https://mcp.worldairfares.com/r/dXFD0wfj"
+    }
+  ],
+  "totalResults": 244,
+  "returnedResults": 5,
+  "searchSummary": {
+    "tripType": "round-trip",
+    "passengerCount": 1,
+    "cabinClass": "Economy",
+    "routes": [
+      "TLV \u2192 VIE",
+      "VIE \u2192 TLV"
+    ],
+    "passengers": {
+      "adults": 1,
+      "children": 0,
+      "infants": 0,
+      "totalPassengers": 1
+    }
+  },
+  "currency": "GBP",
+  "currentPage": 1,
+  "pageSize": 5,
+  "totalPages": 49,
+  "hasMoreResults": true,
+  "appliedFilters": null
+}

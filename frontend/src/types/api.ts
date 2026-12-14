@@ -86,7 +86,7 @@ export interface FlightOption {
   outboundSummary?: OutboundSummary;
   score?: number;
   provider?: string;
-  source?: string;  // "googleflights2" | "kiwi" | …
+  source?: string;  // "googleflights2" | "kiwi" | "worldairfares" | …
   validatingAirlines?: string[];
   primaryDisplayCarrier?: string;
   baggageClass?: BaggageClass;

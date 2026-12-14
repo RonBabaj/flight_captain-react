@@ -11,11 +11,15 @@ import (
 )
 
 func TestIsOTAScrapedSource(t *testing.T) {
-	if !isOTAScrapedSource("skyscanner") || !isOTAScrapedSource("Kiwi") {
+	if !isOTAScrapedSource("skyscanner") || !isOTAScrapedSource("Kiwi") || !isOTAScrapedSource("worldairfares") {
 		t.Fatal("expected OTA sources")
 	}
 	if isOTAScrapedSource("googleflights2") {
 		t.Fatal("GF2 is not an OTA scrape source")
+	}
+	opt := &FlightOption{Source: "worldairfares"}
+	if !isSellerOTASource(opt) {
+		t.Fatal("World Airfares should be treated as a seller OTA")
 	}
 }
 

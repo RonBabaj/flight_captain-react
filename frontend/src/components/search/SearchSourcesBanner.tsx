@@ -123,6 +123,9 @@ function labelForProvider(provider: string, t: (key: string) => string): string 
   if (p === 'multisite') return t('source_multisite');
   if (p === 'kiwi') return t('source_kiwi');
   if (p === 'skyscanner') return t('source_skyscanner');
+  if (p === 'worldairfares' || p === 'world_airfares' || p === 'world-airfares') {
+    return t('source_worldairfares');
+  }
   return provider;
 }
 

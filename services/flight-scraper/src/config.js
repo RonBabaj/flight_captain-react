@@ -58,4 +58,12 @@ module.exports = {
   kiwiMcpUrl: (process.env.KIWI_MCP_URL || 'https://mcp.kiwi.com/').trim(),
   kiwiMcpTimeoutMs: Number(process.env.KIWI_MCP_TIMEOUT_MS || 45_000),
   kiwiMcpMinIntervalMs: Number(process.env.KIWI_MCP_MIN_INTERVAL_MS || 750),
+  /**
+   * World Airfares public MCP (https://mcp.worldairfares.com search_flights). Default ON.
+   * Set WORLD_AIRFARES_USE_MCP=0 to disable. Auto-appended to sites when enabled.
+   */
+  useWorldAirfaresMcp: process.env.WORLD_AIRFARES_USE_MCP !== '0',
+  worldAirfaresMcpUrl: (process.env.WORLD_AIRFARES_MCP_URL || 'https://mcp.worldairfares.com').trim(),
+  worldAirfaresMcpTimeoutMs: Number(process.env.WORLD_AIRFARES_MCP_TIMEOUT_MS || 45_000),
+  worldAirfaresMcpMinIntervalMs: Number(process.env.WORLD_AIRFARES_MCP_MIN_INTERVAL_MS || 750),
 };
