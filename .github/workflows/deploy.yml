@@ -5,10 +5,14 @@
 # connect timeouts (path drops before sshd). fail2ban/ufw/sshd are fine; Cursor
 # and manual SSH work. Shipping is therefore pull-based on the VPS
 # (scripts/vps/pull-main.sh via flyfix-pull-main.timer). This workflow waits
-# until /health reports a gitSha that equals github.sha OR is a descendant of
-# it (newer main already pulled — superseded ships must go green, not red).
+# until a live gitSha equals github.sha OR is a descendant of it (newer main
+# already pulled — superseded ships must go green, not red).
 #
-# Optional SSH remains as a best-effort fast path when the path is open.
+# Confirmation sources (any one is enough):
+#   1) Public health URLs (api.fly-fix.com/health, /api/health, fly-fix.com)
+#   2) Best-effort SSH read of /var/lib/flight-scraper/git-sha
+#
+# Optional SSH also nudges pull-main when the path is open.
 # Requires secrets: VPS_HOST, VPS_USER, VPS_SSH_KEY (SSH optional).
 
 name: Ship to VPS
@@ -36,7 +40,7 @@ jobs:
           # Enough history for local merge-base fallback if compare API fails.
           fetch-depth: 0
 
-      - name: Best-effort SSH ship (optional)
+      - name: Best-effort SSH nudge (pull-main + timer)
         id: ssh1
         continue-on-error: true
         uses: appleboy/ssh-action@v1.2.0
@@ -44,7 +48,10 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          timeout: 60s
+          # Connection dial timeout — GA→VPS :22 is flaky; keep short so we
+          # fall through to the timer + health/SSH verify loop quickly.
+          timeout: 120s
+          # Full pull-main (npm + docker) can take a long time when SSH works.
           command_timeout: 40m
           script: |
             set -euo pipefail
@@ -52,6 +59,10 @@ jobs:
             if [[ -x scripts/vps/install-pull-main-timer.sh ]]; then
               sudo scripts/vps/install-pull-main-timer.sh || true
             fi
+            # Ensure the pull-based timer is armed even when this SSH path
+            # cannot finish a full ship (dial success but slow build).
+            systemctl is-active flyfix-pull-main.timer >/dev/null 2>&1 \
+              || sudo systemctl start flyfix-pull-main.timer || true
             if [[ -x scripts/vps/pull-main.sh ]]; then
               sudo scripts/vps/pull-main.sh
             else
@@ -59,23 +70,132 @@ jobs:
               exit 1
             fi
 
-      - name: Wait for VPS pull (health gitSha)
+      - name: Wait for VPS pull (health + SSH fallback)
         env:
           EXPECT_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
         run: |
           set -euo pipefail
           echo "Expecting gitSha=$EXPECT_SHA (or a descendant already live on the VPS)"
+
+          KEY_FILE=""
+          cleanup() {
+            if [[ -n "${KEY_FILE}" && -f "${KEY_FILE}" ]]; then
+              rm -f "${KEY_FILE}"
+            fi
+          }
+          trap cleanup EXIT
+
+          if [[ -n "${VPS_SSH_KEY:-}" && -n "${VPS_HOST:-}" && -n "${VPS_USER:-}" ]]; then
+            KEY_FILE="$(mktemp)"
+            # Write key without echoing it.
+            printf '%s\n' "$VPS_SSH_KEY" >"$KEY_FILE"
+            chmod 600 "$KEY_FILE"
+          else
+            echo "SSH secrets missing — public health URLs only"
+          fi
+
+          # shellcheck disable=SC2317
+          fetch_public_gitsha() {
+            # Logs to stderr; prints only the gitSha on stdout on success.
+            local url="$1"
+            local tmp curl_rc http_code got
+            tmp="$(mktemp)"
+            set +e
+            http_code="$(curl -sS --max-time 15 -o "$tmp" -w '%{http_code}' "$url" 2>"${tmp}.err")"
+            curl_rc=$?
+            set -e
+            if [[ "$curl_rc" -ne 0 ]]; then
+              echo "  curl $url failed rc=$curl_rc err=$(tr '\n' ' ' <"${tmp}.err" | head -c 200)" >&2
+              rm -f "$tmp" "${tmp}.err"
+              return 1
+            fi
+            echo "  curl $url http=$http_code" >&2
+            got="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("gitSha") or "").strip())' "$tmp" 2>"${tmp}.parse" || true)"
+            if [[ -z "$got" ]]; then
+              echo "  parse/body err=$(tr '\n' ' ' <"${tmp}.parse" | head -c 120) body=$(head -c 120 "$tmp" | tr '\n' ' ')" >&2
+            fi
+            rm -f "$tmp" "${tmp}.err" "${tmp}.parse"
+            if [[ -n "$got" ]]; then
+              printf '%s' "$got"
+              return 0
+            fi
+            return 1
+          }
+
+          # shellcheck disable=SC2317
+          fetch_ssh_gitsha() {
+            # Logs to stderr; prints only the gitSha on stdout on success.
+            if [[ -z "${KEY_FILE}" ]]; then
+              return 1
+            fi
+            local out
+            set +e
+            out="$(ssh -i "$KEY_FILE" \
+              -o StrictHostKeyChecking=no \
+              -o ConnectTimeout=20 \
+              -o BatchMode=yes \
+              -o IdentitiesOnly=yes \
+              "${VPS_USER}@${VPS_HOST}" \
+              'cat /var/lib/flight-scraper/git-sha 2>/dev/null; git -C /opt/apps/flight_captain-react rev-parse HEAD 2>/dev/null' \
+              2>/tmp/ship-ssh-gitsha.err)"
+            local rc=$?
+            set -e
+            if [[ "$rc" -ne 0 ]]; then
+              echo "  ssh git-sha failed rc=$rc err=$(tr '\n' ' ' </tmp/ship-ssh-gitsha.err | head -c 200)" >&2
+              return 1
+            fi
+            # Prefer stamped git-sha file; fall back to repo HEAD.
+            local got
+            got="$(printf '%s\n' "$out" | awk 'NF{print; exit}')"
+            if [[ -n "$got" ]]; then
+              echo "  ssh git-sha=$got" >&2
+              printf '%s' "$got"
+              return 0
+            fi
+            echo "  ssh returned empty git-sha" >&2
+            return 1
+          }
+
+          URLS=(
+            "https://api.fly-fix.com/health"
+            "https://api.fly-fix.com/api/health"
+            "https://fly-fix.com/api/health"
+          )
+
           for i in $(seq 1 90); do
-            body="$(curl -sf --max-time 15 https://api.fly-fix.com/health || true)"
-            got="$(printf '%s' "$body" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("gitSha") or "").strip())' 2>/dev/null || true)"
-            echo "[$i/90] health gitSha=${got:-<none>}"
+            got=""
+            echo "[$i/90] probing public health…"
+            for url in "${URLS[@]}"; do
+              if got="$(fetch_public_gitsha "$url")"; then
+                echo "[$i/90] health gitSha=$got via $url"
+                break
+              fi
+              got=""
+            done
+
+            if [[ -z "$got" ]]; then
+              echo "[$i/90] public health unavailable — trying SSH git-sha fallback"
+              if got="$(fetch_ssh_gitsha)"; then
+                echo "[$i/90] ssh gitSha=$got"
+              else
+                got=""
+                echo "[$i/90] health gitSha=<none>"
+              fi
+            fi
+
             if [[ -n "$got" ]] && python3 scripts/ci/sha_covers_expect.py "$EXPECT_SHA" "$got" "$GH_REPO"; then
               echo "VPS ship confirmed (live covers $EXPECT_SHA)"
               exit 0
             fi
             sleep 20
           done
-          echo "Timed out waiting for VPS pull. Ensure flyfix-pull-main.timer is installed on the VPS."
+
+          echo "Timed out waiting for VPS pull."
+          echo "Ensure flyfix-pull-main.timer is installed/active on the VPS,"
+          echo "and that GA can reach api.fly-fix.com OR SSH to read git-sha."
           exit 1
