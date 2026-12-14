@@ -48,4 +48,14 @@ module.exports = {
   /** Optional legacy REST path — off by default; Playwright is the primary Kiwi scraper. */
   tequilaKey:
     process.env.KIWI_USE_TEQUILA === '1' ? (process.env.KIWI_TEQUILA_API_KEY || '').trim() : '',
+  /**
+   * Kiwi public MCP (https://mcp.kiwi.com search-flight). Default ON.
+   * Set KIWI_USE_MCP=0 to force the browser scrape path.
+   */
+  useKiwiMcp: process.env.KIWI_USE_MCP !== '0',
+  /** Opt-in CDP browser fallback when MCP returns zero offers (default off — not cheap). */
+  kiwiMcpFallbackBrowser: process.env.KIWI_MCP_FALLBACK_BROWSER === '1',
+  kiwiMcpUrl: (process.env.KIWI_MCP_URL || 'https://mcp.kiwi.com/').trim(),
+  kiwiMcpTimeoutMs: Number(process.env.KIWI_MCP_TIMEOUT_MS || 45_000),
+  kiwiMcpMinIntervalMs: Number(process.env.KIWI_MCP_MIN_INTERVAL_MS || 750),
 };
