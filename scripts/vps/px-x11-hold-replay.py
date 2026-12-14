@@ -1354,6 +1354,35 @@ def xdotool(*args, display=DEFAULT_DISPLAY):
     subprocess.check_call(["xdotool", *map(str, args)], env=env)
 
 
+def thin_approach_steps(steps, max_points: int = 6):
+    """Keep the press, and only a few approach points.
+
+    A full 46-point path is one X request per point. On this VPS that is
+    ~200ms each, so the gold 981ms approach becomes tens of seconds and
+    PerimeterX rejects it. A short polyline still ends on the gold press.
+    """
+    moves = [s for s in steps if s[0] != "up"]
+    ups = [s for s in steps if s[0] == "up"]
+    if not moves:
+        return list(steps)
+    down = moves[-1] if moves[-1][0] == "down" else None
+    body = moves[:-1] if down is not None else moves
+    keep = []
+    if body:
+        keep.append(body[0])
+        slots = max(0, max_points - (2 if down is not None else 1))
+        if len(body) > 1 and slots:
+            for i in range(1, slots + 1):
+                idx = int(round(i * (len(body) - 1) / (slots + 1)))
+                if 0 < idx < len(body) - 1:
+                    keep.append(body[idx])
+            if body[-1] is not body[0]:
+                keep.append(body[-1])
+    if down is not None:
+        keep.append(down)
+    return keep + ups
+
+
 def xdotool_batch(tokens: list[str], display=DEFAULT_DISPLAY) -> None:
     """One xdotool process for a whole gesture.
 
@@ -1584,22 +1613,19 @@ def inject(plan, display=DEFAULT_DISPLAY) -> dict:
         # Hold is then a Python sleep from the actual DOWN so a slow approach
         # cannot shrink the press.
         approach_tokens: list[str] = []
-        prev_t = t0
         down_xy = None
         up_step = None
-        for kind, t, x, y in plan["steps"]:
+        thinned = thin_approach_steps(plan["steps"], max_points=6)
+        log(f"xdotool_batch points={len(thinned)} of {len(plan['steps'])}")
+        for kind, t, x, y in thinned:
             if kind == "up":
                 up_step = (t, x, y)
                 continue
-            gap_s = max(0.0, (t - prev_t) / 1000.0)
-            if approach_tokens and gap_s >= 0.005:
-                approach_tokens.extend(["sleep", f"{gap_s:.3f}"])
             xi, yi = int(round(x)), int(round(y))
-            approach_tokens.extend(["mousemove", "--", str(xi), str(yi)])
+            approach_tokens.extend(["mousemove", str(xi), str(yi)])
             if kind == "down":
                 approach_tokens.extend(["mousedown", "1"])
                 down_xy = (xi, yi, t - t0)
-            prev_t = t
         xdotool_batch(approach_tokens, display=display)
         down_at = time.perf_counter()
         down_wall = (down_at - wall0) * 1000
@@ -1619,7 +1645,7 @@ def inject(plan, display=DEFAULT_DISPLAY) -> dict:
                     break
             _ut, ux, uy = up_step
             xi, yi = int(round(ux)), int(round(uy))
-            xdotool_batch(["mousemove", "--", str(xi), str(yi), "mouseup", "1"], display=display)
+            xdotool_batch(["mousemove", str(xi), str(yi), "mouseup", "1"], display=display)
             up_wall = (time.perf_counter() - wall0) * 1000
             hold_actual = (up_wall - down_wall) if down_wall is not None else None
             offset = _ut - t0

@@ -367,6 +367,16 @@ class TestPxX11HoldReplay(unittest.TestCase):
         self.assertIn("kill_switch", reason3)
         os.environ.pop("SCRAPER_PX_X11_REPLAY_KILL", None)
 
+    def test_thin_approach_keeps_press_and_shortens_path(self):
+        steps = [("move", i * 20, i, i) for i in range(40)]
+        steps.append(("down", 900, 720, 598))
+        steps.append(("up", 8523, 720, 598))
+        thin = self.m.thin_approach_steps(steps, max_points=6)
+        self.assertLessEqual(sum(1 for s in thin if s[0] != "up"), 6)
+        self.assertEqual(thin[-2][0], "down")
+        self.assertEqual(thin[-1][0], "up")
+        self.assertEqual(thin[-2][2:], (720, 598))
+
     def test_approach_timing_rejects_x_stall(self):
         self.assertTrue(self.m.approach_timing_faithful(1100, 981))
         self.assertTrue(self.m.approach_timing_faithful(2000, 981))
