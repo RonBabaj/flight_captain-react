@@ -1,6 +1,6 @@
 'use strict';
 
-const { withPage, runWithRetries, gotoAndSettle } = require('./shared');
+const { withPage, runWithRetries } = require('./shared');
 const { attachJsonCapture } = require('./jsonCapture');
 const { scrapeKiwiTequila } = require('./tequila');
 const { offerTemplate, segmentsFromRoundTripClocks } = require('../normalize');
@@ -74,16 +74,19 @@ async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
   }
 
   await resetKiwiDocument(page, config);
+  // Soft Challenge (_fs-ch) often never reaches domcontentloaded — use commit.
+  const navTimeout = Math.max(Number(config.navigationTimeoutMs) || 45_000, 60_000);
+  const { dismissCookieBanners } = require('./cookies');
+  const gotoCommit = async (href, settleMs = 1500) => {
+    await page.goto(href, { waitUntil: 'commit', timeout: navTimeout });
+    await dismissCookieBanners(page).catch(() => {});
+    if (typeof opts.ready === 'function' && (await opts.ready())) return;
+    await page.waitForTimeout(settleMs);
+  };
   // Soft-warm homepage first so Fingerprint Soft Challenge can settle and fire
   // search XHR on the subsequent results URL (blank→results alone stayed Loading).
   try {
-    await page.goto('https://www.kiwi.com/en/', {
-      waitUntil: 'domcontentloaded',
-      timeout: Math.min(25_000, Number(config.navigationTimeoutMs) || 30_000),
-    });
-    const { dismissCookieBanners } = require('./cookies');
-    await dismissCookieBanners(page).catch(() => {});
-    await page.waitForTimeout(1500);
+    await gotoCommit('https://www.kiwi.com/en/', 2500);
   } catch {
     /* continue to results */
   }
@@ -92,17 +95,20 @@ async function ensureKiwiResultsUrl(page, url, req, config, opts = {}) {
     if (i > 0) {
       await resetKiwiDocument(page, config);
     }
-    await gotoAndSettle(page, candidate, config, { ready: opts.ready });
+    try {
+      await gotoCommit(candidate, Math.min(4000, Number(config.settleMs) || 2000));
+    } catch {
+      /* try next / hard path */
+    }
     if (kiwiPathLooksCorrect(page.url(), req) || /\/search\/results\//i.test(page.url())) {
       return page.url();
     }
   }
   // Hard reload after a blank reset — prior destination (e.g. MAD) was surviving
-  // localStorage-only clears and rewriting TLV→CJU into destination=madrid-spain.
+  // SPA state and rewriting TLV→CJU into destination=madrid-spain.
   try {
     await resetKiwiDocument(page, config);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs });
-    await page.waitForTimeout(Math.min(2000, config.settleMs || 2000));
+    await gotoCommit(url, Math.min(2000, config.settleMs || 2000));
   } catch {
     /* ignore */
   }
