@@ -49,7 +49,7 @@ git reset --hard origin/main
 # stamp and marks a good pull failed). Final stamp after compose remains below.
 SHA="$(git rev-parse HEAD)"
 printf '%s\n' "$SHA" >"${STATE_DIR}/git-sha"
-log "git landed — stamped git-sha=$SHA (build continues)"
+log "git landed — stamped git-sha=$SHA (build continues)"  # stamp-after-git heal marker
 
 cd frontend
 npm ci || { rm -rf node_modules && npm ci; }
