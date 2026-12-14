@@ -47,6 +47,22 @@ if [ "${FLIGHT_VNC_ENABLE:-1}" != "0" ]; then
   sudo -E "$SCRIPT_DIR/ensure-flight-vnc.sh" || true
 fi
 
+# Orphan Playwright drivers (apartment-monitor / old CDP probes) accumulate and
+# starve RAM — SSH then authenticates but sessions hang under load ~40+.
+# Kill drivers idle >30m; leave recent ones alone.
+pw_killed=0
+while read -r pid etimes _cmd; do
+  [[ "$etimes" =~ ^[0-9]+$ ]] || continue
+  if (( etimes > 1800 )); then
+    if kill -9 "$pid" 2>/dev/null; then
+      pw_killed=$((pw_killed + 1))
+    fi
+  fi
+done < <(ps -eo pid=,etimes=,cmd= | grep -F 'playwright/driver/node' | grep -v grep || true)
+if (( pw_killed > 0 )); then
+  log "cleaned ${pw_killed} stale Playwright driver(s)"
+fi
+
 log "docker compose (api, scraper, frontend)"
 docker compose up -d flyfix-api flight-scraper flyfix-frontend 2>/dev/null || docker compose up -d
 
