@@ -400,22 +400,19 @@ func CodeshareFingerprint(option *FlightOption) string {
 		parts = append(parts, depRounded.Format(time.RFC3339), arrRounded.Format(time.RFC3339))
 		stops := len(leg.Segments) - 1
 		parts = append(parts, fmt.Sprintf("%d", stops))
-		var carriers, numbers []string
+		// Carriers only — omit flight numbers. MCP rows often ship airline code
+		// without digits (e.g. "IZ") while GF2 has the full designator ("IZ211");
+		// including numbers prevented same-schedule merge into SellerOptions.
+		var carriers []string
 		for _, s := range leg.Segments {
 			carrier := s.MarketingCarrier.Code
-			num := s.FlightNumber
 			if s.OperatingCarrier != nil && s.OperatingCarrier.Code != "" {
 				carrier = s.OperatingCarrier.Code
-				if s.OperatingFlightNum != "" {
-					num = s.OperatingFlightNum
-				}
 			}
-			carriers = append(carriers, strings.ToUpper(carrier))
-			numbers = append(numbers, num)
+			carriers = append(carriers, strings.ToUpper(strings.TrimSpace(carrier)))
 		}
 		sort.Strings(carriers)
-		sort.Strings(numbers)
-		parts = append(parts, strings.Join(carriers, ","), strings.Join(numbers, ","))
+		parts = append(parts, strings.Join(carriers, ","))
 	}
 	parts = append(parts, fmt.Sprintf("%d", option.DurationMinutes))
 	h := sha256.Sum256([]byte(strings.Join(parts, "|")))

@@ -387,3 +387,119 @@ func TestEnsureDualBookingCompanion_perLegUsesSessionDeeplinkWhenUniform(t *test
 		t.Fatal("expected airlineDirect prefill to remain for dual compare")
 	}
 }
+
+func TestAirlineDomainForCarrier_Arkia(t *testing.T) {
+	if !airlineDomainForCarrier("arkia.co.il", "IZ") {
+		t.Fatal("arkia.co.il should be airline domain for IZ")
+	}
+	if airlineDomainForCarrier("arkia.co.il", "LY") {
+		t.Fatal("arkia should not match El Al")
+	}
+}
+
+func TestEnsureDualBookingCompanion_arkiaSellerOptionOTA(t *testing.T) {
+	dep := time.Date(2027, 1, 5, 9, 50, 0, 0, time.UTC)
+	seg := search.CanonicalSegment{
+		From: "TLV", To: "ATH",
+		DepartureTime: dep, MarketingCarrier: "IZ", FlightNumber: "IZ211",
+	}
+	it := search.CanonicalItinerary{
+		Segments: []search.CanonicalSegment{seg},
+		Legs:     []search.CanonicalLeg{{Segments: []search.CanonicalSegment{seg}}},
+	}
+	fp := search.CanonicalItineraryFingerprint(it)
+
+	oldGF2 := bookingGF2OffersResolver
+	defer func() { bookingGF2OffersResolver = oldGF2 }()
+	bookingGF2OffersResolver = func(
+		ctx context.Context,
+		session *SearchSession,
+		option *FlightOption,
+		wantItin search.CanonicalItinerary,
+		legIndex int,
+		segmentIndex int,
+	) ([]bookingmatch.BookingOffer, error) {
+		return nil, nil
+	}
+
+	opt := &FlightOption{
+		Source: "googleflights2",
+		Price:  MonetaryAmount{Amount: 65, Currency: "USD"},
+		Legs: []FlightLeg{{Segments: []FlightSegment{{
+			From: AirportLike{Code: "TLV"}, To: AirportLike{Code: "ATH"},
+			DepartureTime: dep, MarketingCarrier: Carrier{Code: "IZ"}, FlightNumber: "IZ211",
+		}}}},
+		SellerOptions: []SellerOption{{
+			CarrierCode: "IZ",
+			Provider:    "worldairfares",
+			VendorName:  "World Airfares",
+			Price:       MonetaryAmount{Amount: 89.47, Currency: "USD"},
+			BookingURL:  "https://mcp.worldairfares.com/r/R44x1Zjw",
+		}},
+	}
+	airline := &PublicBookingOffer{
+		Provider:   "arkia.co.il",
+		Domain:     "arkia.co.il",
+		URL:        "https://www.arkia.co.il/flights-results?CC=FL&IS_BACK_N_FORTH=false&OB_DEP_STATION=TLV&OB_ARV_STATION=ATH&OB_DATE=20270105&ADULTS=1",
+		PriceLabel: "cheapest_ota", // mislabeled GF2 partner — must be reclassified
+		Currency:   "USD",
+	}
+	resp := BookingResolveResponse{
+		Found:                true,
+		Status:               BookingResolveVerified,
+		ItineraryFingerprint: fp,
+		Offer:                airline,
+		CheapestOta:          airline,
+	}
+	ensureDualBookingCompanion(context.Background(), nil, opt, it, fp, -1, -1, &resp)
+	if resp.AirlineDirect == nil || !strings.Contains(resp.AirlineDirect.URL, "arkia.") {
+		t.Fatalf("expected Arkia airlineDirect, got %+v", resp.AirlineDirect)
+	}
+	if resp.CheapestOta == nil || !strings.Contains(resp.CheapestOta.URL, "mcp.worldairfares.com/r/") {
+		t.Fatalf("expected World Airfares seller OTA, got %+v", resp.CheapestOta)
+	}
+	if resp.CheapestOta.Price == nil || *resp.CheapestOta.Price < 80 {
+		t.Fatalf("expected WA price preview on OTA card, got %+v", resp.CheapestOta.Price)
+	}
+	if resp.CheapestOta.PriceLabel != "itinerary_handoff" {
+		t.Fatalf("expected itinerary_handoff label, got %q", resp.CheapestOta.PriceLabel)
+	}
+}
+
+func TestCodeshareFingerprint_mergesIncompleteFlightNumber(t *testing.T) {
+	dep := time.Date(2027, 1, 5, 9, 50, 0, 0, time.UTC)
+	arr := time.Date(2027, 1, 5, 12, 5, 0, 0, time.UTC)
+	gf2 := FlightOption{
+		Source:          "googleflights2",
+		DurationMinutes: 135,
+		Price:           MonetaryAmount{Amount: 65, Currency: "USD"},
+		Legs: []FlightLeg{{Segments: []FlightSegment{{
+			From: AirportLike{Code: "TLV"}, To: AirportLike{Code: "ATH"},
+			DepartureTime: dep, ArrivalTime: arr,
+			MarketingCarrier: Carrier{Code: "IZ"}, FlightNumber: "IZ211",
+		}}}},
+	}
+	wa := FlightOption{
+		Source:          "worldairfares",
+		DurationMinutes: 135,
+		Price:           MonetaryAmount{Amount: 89, Currency: "USD"},
+		DeepLink:        "https://mcp.worldairfares.com/r/abc",
+		VendorName:      "World Airfares",
+		Legs: []FlightLeg{{Segments: []FlightSegment{{
+			From: AirportLike{Code: "TLV"}, To: AirportLike{Code: "ATH"},
+			DepartureTime: dep, ArrivalTime: arr,
+			MarketingCarrier: Carrier{Code: "IZ"}, FlightNumber: "IZ",
+		}}}},
+	}
+	if CodeshareFingerprint(&gf2) != CodeshareFingerprint(&wa) {
+		t.Fatalf("same schedule Arkia should share codeshare fingerprint: gf2=%s wa=%s",
+			CodeshareFingerprint(&gf2), CodeshareFingerprint(&wa))
+	}
+	merged := groupCodeshareAndMerge([]FlightOption{gf2, wa})
+	if len(merged) != 1 {
+		t.Fatalf("expected 1 merged option, got %d", len(merged))
+	}
+	if len(merged[0].SellerOptions) != 1 || merged[0].SellerOptions[0].BookingURL == "" {
+		t.Fatalf("expected WA seller option with booking URL, got %+v", merged[0].SellerOptions)
+	}
+}

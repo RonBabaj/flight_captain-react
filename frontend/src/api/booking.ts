@@ -27,6 +27,7 @@ export interface PublicBookingOffer {
     | 'search_prefill'
     | 'google_flights_partner'
     | 'partner_checkout_price'
+    | 'itinerary_handoff'
     | 'cheapest_ota'
     | 'airline_direct'
     | 'airline_direct_prefill';

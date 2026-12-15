@@ -382,6 +382,12 @@ func airlineDomainForCarrier(domain, carrier string) bool {
 	checks := []struct{ carrier, domain string }{
 		{"LY", "elal.co.il"},
 		{"LY", "elal.com"},
+		{"IZ", "arkia.co.il"},
+		{"IZ", "arkia.com"},
+		{"6H", "israir.co.il"},
+		{"6H", "israir.com"},
+		{"BZ", "bluebirdairways.com"},
+		{"BZ", "bluebirdair.com"},
 		{"OS", "austrian.com"},
 		{"LH", "lufthansa.com"},
 		{"LX", "swiss.com"},
@@ -506,7 +512,7 @@ var airlineSearchTemplateHosts = []string{
 	"aegeanair.com", "iberia.com", "vueling.com", "flysas.com", "finnair.com", "norwegian.com",
 	"qatarairways.com", "etihad.com", "aircanada.com", "flytap.com", "ita-airways.com",
 	"sunexpress.com", "tui.co.uk", "emirates.com", "britishairways.com", "elal.com", "israir",
-	"wizzair.com",
+	"wizzair.com", "arkia.co.il", "arkia.com",
 }
 
 func urlHostMatchesAirlineSearchTemplate(u string) bool {
@@ -526,6 +532,9 @@ func isAffiliateTemplateBookingURL(raw string) bool {
 		return false
 	}
 	if strings.Contains(u, "elal") && strings.Contains(u, "/booking/flights") && strings.Contains(u, "origin=") {
+		return true
+	}
+	if strings.Contains(u, "arkia.") && (strings.Contains(u, "flights-results") || strings.Contains(u, "ob_dep_station=")) {
 		return true
 	}
 	if strings.Contains(u, "israir") && strings.Contains(u, "origin=") {
@@ -865,6 +874,11 @@ func attachQuotedPriceMeta(resp BookingResolveResponse, session *SearchSession, 
 		resp.QuotedCurrency = q.Currency
 	}
 	applyAirlinePrefillPricing(&resp, session, option, legIndex)
+	// Always surface a price preview when the partner payload omitted fare
+	// (airline search prefills and some GF2 partners return currency only).
+	fillPublicOfferSearchQuote(resp.Offer, session, option, legIndex)
+	fillPublicOfferSearchQuote(resp.CheapestOta, session, option, legIndex)
+	fillPublicOfferSearchQuote(resp.AirlineDirect, session, option, legIndex)
 	if resp.Offer == nil || q.Amount <= 0 {
 		return resp
 	}

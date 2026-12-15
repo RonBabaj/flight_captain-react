@@ -809,6 +809,11 @@ const TRANSLATIONS: Record<string, Partial<Record<LanguageCode, string>>> = {
     he: 'מחיר בדף ההזמנה',
     ru: 'Цена на сайте партнёра',
   },
+  itinerary_handoff_hint: {
+    en: 'Opens the partner with this itinerary selected — confirm the fare (not a final checkout page).',
+    he: 'פותח את האתר עם המסלול שנבחר — אמתו את המחיר (לא דף תשלום סופי).',
+    ru: 'Откроется партнёр с выбранным маршрутом — подтвердите цену (это не финальная оплата).',
+  },
   partner_listing_price: {
     en: 'partner listing — verify at checkout',
     he: 'מחיר רשימה — אמתו בקופה',

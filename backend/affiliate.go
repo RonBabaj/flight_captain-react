@@ -115,6 +115,13 @@ func init() {
 			Type:   ProviderTypeAirline,
 			URLTpl: "https://booking.israir.co.il/en/booking/flights?origin={origin}&destination={destination}&departureDate={departureDate}&cabin={cabin}",
 		},
+		"IZ": {
+			Code:   "IZ",
+			Name:   "Arkia",
+			Type:   ProviderTypeAirline,
+			// Official search results (route+date). Not a priced checkout for a selected flight.
+			URLTpl: "https://www.arkia.co.il/flights-results?CC=FL&IS_BACK_N_FORTH=false&OB_DEP_STATION={origin}&OB_ARV_STATION={destination}&OB_DATE={departureDateCompact}&ADULTS={adults}",
+		},
 		"W4": {
 			Code:   "W4",
 			Name:   "Wizz Air Malta",
@@ -286,6 +293,7 @@ func BuildRedirectURL(session *SearchSession, option *FlightOption, provider *Pr
 	s = strings.ReplaceAll(s, "{origin}", url.QueryEscape(origin))
 	s = strings.ReplaceAll(s, "{destination}", url.QueryEscape(destination))
 	s = strings.ReplaceAll(s, "{departureDate}", url.QueryEscape(departureDate))
+	s = strings.ReplaceAll(s, "{departureDateCompact}", url.QueryEscape(compactYYYYMMDD(departureDate)))
 	s = strings.ReplaceAll(s, "{returnDate}", url.QueryEscape(returnDate))
 	s = strings.ReplaceAll(s, "{adults}", strconv.Itoa(adults))
 	s = strings.ReplaceAll(s, "{cabin}", url.QueryEscape(cabin))
@@ -396,6 +404,7 @@ func BuildLegAirlineDirectURL(session *SearchSession, option *FlightOption, legI
 	s = strings.ReplaceAll(s, "{origin}", url.QueryEscape(origin))
 	s = strings.ReplaceAll(s, "{destination}", url.QueryEscape(dest))
 	s = strings.ReplaceAll(s, "{departureDate}", url.QueryEscape(dep))
+	s = strings.ReplaceAll(s, "{departureDateCompact}", url.QueryEscape(compactYYYYMMDD(dep)))
 	s = strings.ReplaceAll(s, "{returnDate}", url.QueryEscape(retToken))
 	s = strings.ReplaceAll(s, "{adults}", strconv.Itoa(adults))
 	s = strings.ReplaceAll(s, "{cabin}", url.QueryEscape(cabin))
