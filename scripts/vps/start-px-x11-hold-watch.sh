@@ -77,7 +77,7 @@ fi
 # Drop a stale lock file only when no process holds it (flock is advisory via fd).
 # Starting a second nohup is safe: the watch script itself flock -n exits 0.
 #
-# CRITICAL: close inherited fd 9 (and 8/10). pull-main.sh holds pull-main.lock on
+# CRITICAL: close inherited fd 9 (and 8/10). pull-main.sh holds the rollout flock on
 # fd 9 via flock; a nohup child that keeps that fd blocks every later pull-main /
 # Ship wait (Hold watch owned the lock for hours after #348).
 nohup env DISPLAY="${DISPLAY:-:99}" bash "$WATCH" --poll "${SCRAPER_PX_X11_WATCH_POLL_S:-30}" \
