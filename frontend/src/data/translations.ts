@@ -1054,9 +1054,9 @@ const TRANSLATIONS: Record<string, Partial<Record<LanguageCode, string>>> = {
     ru: 'Загружено {loaded} из {total} рейсов',
   },
   source_multisite: {
-    en: 'Kiwi + World Airfares + Skyscanner',
-    he: 'Kiwi + World Airfares + Skyscanner',
-    ru: 'Kiwi + World Airfares + Skyscanner',
+    en: 'Kiwi + World Airfares',
+    he: 'Kiwi + World Airfares',
+    ru: 'Kiwi + World Airfares',
   },
   search_sources_in_list: {
     en: 'In this list: Google {gf2} · Kiwi {kiwi} · World Airfares {wa} · Skyscanner {sky}',

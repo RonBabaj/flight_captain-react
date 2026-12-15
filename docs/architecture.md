@@ -138,7 +138,7 @@ Canonical Sky + cache ownership: [`services/flight-scraper/docs/sky-session-stat
 | Provider name | Implementation | Upstream |
 |---------------|----------------|----------|
 | `googleflights2` | `GoogleFlights2Provider` | RapidAPI `google-flights2`; **SerpAPI** `engine=google_flights` when RapidAPI returns empty usable itineraries (`GF2_SERPAPI_FALLBACK`, needs `SERPAPI_API_KEY`) |
-| `multisite` | `OtaScraperProvider` | `POST http://flight-scraper:3099/v1/search` — sites from `FLIGHT_SCRAPER_SITES` (default `kiwi,skyscanner`; Expedia code exists) |
+| `multisite` | `OtaScraperProvider` | `POST http://flight-scraper:3099/v1/search` — sites from `FLIGHT_SCRAPER_SITES` (default `kiwi`; World Airfares MCP auto-appended when enabled; Skyscanner CDP opt-in) |
 
 Compose prod default: `FLIGHT_PROVIDERS=multisite,googleflights2`. Providers run in parallel; one failure does not fail the session unless all fail with zero results. Multisite soft timeout default 360s (×2 if serial sites).
 
