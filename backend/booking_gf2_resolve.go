@@ -388,6 +388,8 @@ func airlineDomainForCarrier(domain, carrier string) bool {
 		{"6H", "israir.com"},
 		{"BZ", "bluebirdairways.com"},
 		{"BZ", "bluebirdair.com"},
+		{"LO", "lot.com"},
+		{"LO", "lotpolishairlines.com"},
 		{"OS", "austrian.com"},
 		{"LH", "lufthansa.com"},
 		{"LX", "swiss.com"},
@@ -512,7 +514,7 @@ var airlineSearchTemplateHosts = []string{
 	"aegeanair.com", "iberia.com", "vueling.com", "flysas.com", "finnair.com", "norwegian.com",
 	"qatarairways.com", "etihad.com", "aircanada.com", "flytap.com", "ita-airways.com",
 	"sunexpress.com", "tui.co.uk", "emirates.com", "britishairways.com", "elal.com", "israir",
-	"wizzair.com", "arkia.co.il", "arkia.com",
+	"wizzair.com", "arkia.co.il", "arkia.com", "lot.com", "bluebirdair.com", "bluebirdairways.com",
 }
 
 func urlHostMatchesAirlineSearchTemplate(u string) bool {
@@ -581,6 +583,14 @@ func isAffiliateTemplateBookingURL(raw string) bool {
 		}
 	}
 	if strings.Contains(u, "condor.com") && strings.Contains(u, "outbounddate=") {
+		return true
+	}
+	if strings.Contains(u, "lot.com") && strings.Contains(u, "book/availability") &&
+		(strings.Contains(u, "origin=") || strings.Contains(u, "departuredate=")) {
+		return true
+	}
+	if strings.Contains(u, "bluebirdair.com") &&
+		(strings.Contains(u, "origin=") || strings.Contains(u, "outbound=")) {
 		return true
 	}
 	return false

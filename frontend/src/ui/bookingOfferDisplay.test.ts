@@ -67,3 +67,11 @@ console.log('bookingOfferDisplay.test.ts: ok');
   );
   assert.ok(amount && amount.includes('89') && amount.includes('search_quote_price'));
 }
+
+{
+  const amount = formatBookingOfferPriceAmount(
+    offer({ price: 149, priceLabel: 'search_prefill' }),
+    t,
+  );
+  assert.ok(amount && amount.includes('149') && amount.includes('search_quote_price'));
+}

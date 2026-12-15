@@ -382,6 +382,9 @@ func BuildLegAirlineDirectURL(session *SearchSession, option *FlightOption, legI
 	if carrier == "BA" {
 		return buildBASearchURL(origin, dest, dep, returnDate, adults)
 	}
+	if carrier == "LO" {
+		return buildLOTSearchURL(origin, dest, dep, returnDate, adults)
+	}
 
 	if strings.TrimSpace(provider.URLTpl) == "" {
 		return ""
@@ -419,6 +422,33 @@ func compactYYYYMMDD(isoDate string) string {
 		return d[0:4] + d[5:7] + d[8:10]
 	}
 	return strings.ReplaceAll(d, "-", "")
+}
+
+// buildLOTSearchURL opens LOT Polish Airlines book/availability with route/dates
+// prefilled. Fare is not guaranteed — SPA search form, not a priced checkout.
+func buildLOTSearchURL(origin, dest, dep, returnDate string, adults int) string {
+	origin = strings.ToUpper(strings.TrimSpace(origin))
+	dest = strings.ToUpper(strings.TrimSpace(dest))
+	dep = strings.TrimSpace(dep)
+	if origin == "" || dest == "" || dep == "" {
+		return ""
+	}
+	if adults < 1 {
+		adults = 1
+	}
+	q := url.Values{}
+	ret := strings.TrimSpace(returnDate)
+	if ret != "" {
+		q.Set("tripType", "R")
+		q.Set("returnDate", ret)
+	} else {
+		q.Set("tripType", "O")
+	}
+	q.Set("origin", origin)
+	q.Set("destination", dest)
+	q.Set("departureDate", dep)
+	q.Set("adults", strconv.Itoa(adults))
+	return "https://www.lot.com/us/en/book/availability?" + q.Encode()
 }
 
 // buildBASearchURL opens British Airways flightList with route/dates prefilled.

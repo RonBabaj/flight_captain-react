@@ -95,6 +95,19 @@ func registerExtraAirlineProviders() {
 			Type:   ProviderTypeAirline,
 			URLTpl: "https://www.tui.co.uk/flight/search?origin={origin}&destination={destination}&departureDate={departureDate}&returnDate={returnDate}",
 		},
+		// LO — buildLOTSearchURL (tripType O/R). Registry entry enables ResolveProvider.
+		"LO": {
+			Code: "LO",
+			Name: "LOT Polish Airlines",
+			Type: ProviderTypeAirline,
+		},
+		// BZ — AeroCRS booker; query string is best-effort search prefill (SPA).
+		"BZ": {
+			Code:   "BZ",
+			Name:   "Bluebird Airways",
+			Type:   ProviderTypeAirline,
+			URLTpl: "https://booking.bluebirdair.com/?origin={origin}&destination={destination}&outbound={departureDate}&inbound={returnDate}",
+		},
 	}
 	providerRegistryMu.Lock()
 	defer providerRegistryMu.Unlock()

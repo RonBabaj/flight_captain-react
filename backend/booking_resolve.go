@@ -1070,7 +1070,7 @@ func isAirlineOnlyPrefillLabel(label string) bool {
 func isPartnerHandoffLabel(label string) bool {
 	switch strings.ToLower(strings.TrimSpace(label)) {
 	case "partner_checkout_price", "itinerary_handoff", "cheapest_ota", "cheapest_matching_offer",
-		"google_flights_partner", "best_matching_price", "session_booking":
+		"google_flights_partner", "best_matching_price", "session_booking", "search_prefill":
 		return true
 	default:
 		return false
@@ -1239,21 +1239,84 @@ func ensureOTACompanionWhenAirlineOnly(
 	}
 
 	gf2Offers, err := bookingGF2OffersResolver(ctx, session, option, it, legIndex, segmentIndex)
-	if err != nil || len(gf2Offers) == 0 {
-		return
+	if err == nil && len(gf2Offers) > 0 {
+		ota := pickCheapestOTAOffer(gf2CheckoutOffers(gf2Offers), nil, session, option, legIndex, segmentIndex, normalize)
+		if ota != nil {
+			pub := publicBookingOfferFromPick(ota, gf2Offers, "cheapest_ota", false)
+			if pub != nil && !sameBookingURL(pub.URL, airlineURL) {
+				resp.CheapestOta = pub
+				resp.Offer = pub
+				resp.Message = "Compare the partner price with booking on the airline site."
+				applyAirlinePrefillPricing(resp, session, option, legIndex)
+				return
+			}
+		}
 	}
-	ota := pickCheapestOTAOffer(gf2CheckoutOffers(gf2Offers), nil, session, option, legIndex, segmentIndex, normalize)
-	if ota == nil {
-		return
+
+	// Last resort: honest Kiwi (or listing) search handoff so airline-only GF rows
+	// still show a third-party option with the search quote as a price preview.
+	if handoff := publicPartnerSearchHandoffOffer(session, option, legIndex, segmentIndex, fp); handoff != nil &&
+		!sameBookingURL(handoff.URL, airlineURL) {
+		resp.CheapestOta = handoff
+		resp.Offer = handoff
+		resp.Message = "Compare booking on the airline site with a third-party search (confirm the fare — checkout price may differ)."
+		applyAirlinePrefillPricing(resp, session, option, legIndex)
 	}
-	pub := publicBookingOfferFromPick(ota, gf2Offers, "cheapest_ota", false)
-	if pub == nil || sameBookingURL(pub.URL, airlineURL) {
-		return
+}
+
+// publicPartnerSearchHandoffOffer builds a free third-party search URL (Kiwi results,
+// or the option's own seller listing) when no matched OTA checkout exists. Price is the
+// itinerary search quote — not a guaranteed checkout fare.
+func publicPartnerSearchHandoffOffer(
+	session *SearchSession,
+	option *FlightOption,
+	legIndex, segmentIndex int,
+	fp string,
+) *PublicBookingOffer {
+	var rawURL string
+	if listing := otaListingPrefillURL(option, legIndex); listing != "" {
+		rawURL = listing
 	}
-	resp.CheapestOta = pub
-	resp.Offer = pub
-	resp.Message = "Compare the partner price with booking on the airline site."
-	applyAirlinePrefillPricing(resp, session, option, legIndex)
+	if rawURL == "" {
+		origin, dest, dep, ret := partnerHandoffRoute(session, option, legIndex, segmentIndex)
+		rawURL = buildKiwiSearchHandoffURL(origin, dest, dep, ret)
+	}
+	if rawURL == "" {
+		return nil
+	}
+	if err := bookingmatch.ValidateBookingURL(rawURL); err != nil {
+		return nil
+	}
+	if search.IsMetaSearchAggregatorURL(rawURL) {
+		return nil
+	}
+	raw := gf2PartnerOfferFromURL(rawURL, fp)
+	offer := publicOfferFromMatch(raw, false)
+	if offer == nil {
+		return nil
+	}
+	offer.PriceLabel = "search_prefill"
+	offer.MatchConfidence = 0
+	if strings.Contains(strings.ToLower(rawURL), "kiwi.com") {
+		offer.Provider = "Kiwi"
+		offer.Domain = "kiwi.com"
+	}
+	fillPublicOfferSearchQuote(offer, session, option, legIndex)
+	return offer
+}
+
+// partnerHandoffRoute picks origin/dest/dates for a third-party search handoff.
+func partnerHandoffRoute(session *SearchSession, option *FlightOption, legIndex, segmentIndex int) (origin, dest, dep, ret string) {
+	if legIndex >= 0 && option != nil && legIndex < len(option.Legs) {
+		leg := option.Legs[legIndex]
+		if segmentIndex >= 0 && segmentIndex < len(leg.Segments) {
+			origin, dest, dep = routeFromFlightSegment(leg.Segments[segmentIndex])
+		} else {
+			origin, dest, dep = routeFromFlightLeg(leg)
+		}
+		return origin, dest, dep, ""
+	}
+	return bookingRouteFromSessionOption(session, option)
 }
 
 // attachSellerOptionOTAs promotes cross-source booking URLs (from codeshare/source merge)
