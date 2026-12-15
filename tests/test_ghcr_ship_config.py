@@ -80,6 +80,9 @@ def test_vps_scripts_login_via_stdin_and_pull_without_build() -> None:
     assert "--no-build" in pull
     assert "vps-docker-build.lock" in pull
     assert "/var/lock/flyfix-pull-main.lock" in pull
+    assert "write_state_file" in pull
+    assert "wait_for_quiet_dockerd" in pull
+    assert "flyfix_containers_running" in pull
     assert "FORCE_ROLLOUT" in pull
     assert "gha-ship.status" in gha
     assert "flight-scraper" in pull

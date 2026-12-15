@@ -39,6 +39,60 @@ GHCR_PREFIX="${GHCR_PREFIX:-ghcr.io/${REPO_LC_DEFAULT}}"
 
 log() { echo "[$LOG_TAG] $*"; }
 
+# STATE_DIR files are often root-owned after the timer runs. The SSH ship user
+# must still be able to rewrite git-sha / rollout-sha. Prefer chmod/reclaim over
+# failing the whole ship with Permission denied.
+write_state_file() {
+  local path="$1"
+  local value="$2"
+  if [[ -e "$path" && ! -w "$path" ]]; then
+    if command -v sudo >/dev/null 2>&1; then
+      sudo -n chmod a+rw "$path" 2>/dev/null || sudo -n rm -f "$path" 2>/dev/null || true
+    fi
+  fi
+  if ! printf '%s\n' "$value" >"$path" 2>/dev/null; then
+    if command -v sudo >/dev/null 2>&1; then
+      printf '%s\n' "$value" | sudo -n tee "$path" >/dev/null
+    else
+      log "error: cannot write $path"
+      return 1
+    fi
+  fi
+  chmod a+rw "$path" 2>/dev/null || sudo -n chmod a+rw "$path" 2>/dev/null || true
+}
+
+# Do not interrupt other stacks (e.g. apartment-monitor compose pull). Wait until
+# dockerd is quiet enough that Fly-Fix compose up can finish Starting containers
+# instead of leaving them in Created.
+wait_for_quiet_dockerd() {
+  local i other
+  for i in $(seq 1 120); do
+    # Ignore this repo's Fly-Fix compose lines; only wait on other stacks.
+    other="$(pgrep -af 'docker-compose|/usr/libexec/docker/cli-plugins/docker-compose' 2>/dev/null \
+      | grep -vE "flight_captain-react|pull-main\\.sh|flyfix-api|flyfix-frontend|flight-scraper|$$" \
+      | grep -E ' (pull|up) ' || true)"
+    if [[ -z "$other" ]]; then
+      return 0
+    fi
+    log "dockerd busy with other compose (not interrupting); wait ${i}/120"
+    sleep 15
+  done
+  log "WARN: other compose still active after wait — proceeding"
+  return 0
+}
+
+flyfix_containers_running() {
+  local c st
+  for c in flight-scraper flyfix-api flyfix-frontend; do
+    st="$(docker inspect -f '{{.State.Status}}' "$c" 2>/dev/null || echo missing)"
+    if [[ "$st" != running ]]; then
+      log "container $c status=$st (want running)"
+      return 1
+    fi
+  done
+  return 0
+}
+
 default_images_from_sha() {
   local sha="${1:-latest}"
   FLYFIX_API_IMAGE="${FLYFIX_API_IMAGE:-${GHCR_PREFIX}-flyfix-api:${sha}}"
@@ -221,7 +275,7 @@ else
     fi
   elif [[ "$LOCAL" == "$REMOTE" ]]; then
     # Keep stamp fresh for health polls even when already current.
-    printf '%s\n' "$LOCAL" >"${STATE_DIR}/git-sha"
+    write_state_file "${STATE_DIR}/git-sha" "$LOCAL"
     if [[ -n "$PREV_SHA" && "$PREV_SHA" == "$LOCAL" ]]; then
       default_images_from_sha latest
       reconcile_frontend_container || true
@@ -257,7 +311,7 @@ log "refresh frontend=$needs_frontend api=$needs_api scraper=$needs_scraper"
 # Stamp immediately after git lands so Ship health/SSH can observe the SHA while
 # image pull/recreate continues. rollout-sha is written only after compose succeeds.
 SHA="$(git rev-parse HEAD)"
-printf '%s\n' "$SHA" >"${STATE_DIR}/git-sha"
+write_state_file "${STATE_DIR}/git-sha" "$SHA"
 log "git landed — stamped git-sha=$SHA (image rollout continues)"
 
 if [[ -x scripts/vps/ensure-flight-chrome.sh ]]; then
@@ -307,6 +361,7 @@ else
 fi
 
 # Recreate only Fly-Fix services. Never touch apartment-monitor or other stacks.
+wait_for_quiet_dockerd
 up_args=(flight-scraper flyfix-api flyfix-frontend)
 _compose up -d --remove-orphans --no-deps --no-build "${up_args[@]}"
 # Force recreate refreshed services so a previously-stuck container cannot keep
@@ -324,15 +379,21 @@ if [[ ${#refresh_args[@]} -gt 0 ]]; then
     done
   done
   if [[ ${#recreate_ordered[@]} -gt 0 ]]; then
+    wait_for_quiet_dockerd
     _compose up -d --no-deps --no-build --force-recreate "${recreate_ordered[@]}"
   fi
 fi
 sleep 3
-if ! docker ps --format '{{.Names}}' | grep -qx flight-scraper \
-  || ! docker ps --format '{{.Names}}' | grep -qx flyfix-frontend \
-  || ! docker ps --format '{{.Names}}' | grep -qx flyfix-api; then
-  log "Fly-Fix container missing — force recreate trio"
+if ! flyfix_containers_running; then
+  log "Fly-Fix container not running — force recreate trio"
+  wait_for_quiet_dockerd
   _compose up -d --no-deps --no-build --force-recreate "${up_args[@]}"
+  sleep 3
+fi
+if ! flyfix_containers_running; then
+  log "ERROR: Fly-Fix containers still not running after recreate"
+  _compose ps -a || true
+  exit 1
 fi
 
 # Wait until flight-scraper /health answers before stamping rollout — covers
@@ -356,8 +417,8 @@ if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
 fi
 
 SHA="$(git rev-parse HEAD)"
-printf '%s\n' "$SHA" >"${STATE_DIR}/git-sha"
-printf '%s\n' "$SHA" >"$ROLLOUT_SHA_FILE"
+write_state_file "${STATE_DIR}/git-sha" "$SHA"
+write_state_file "$ROLLOUT_SHA_FILE" "$SHA"
 log "shipped $SHA (rollout-sha stamped)"
 _compose ps -a
 if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
