@@ -466,6 +466,196 @@ func TestEnsureDualBookingCompanion_arkiaSellerOptionOTA(t *testing.T) {
 	}
 }
 
+func TestEnsureDualBookingCompanion_waLOTGetsAirlinePrefill(t *testing.T) {
+	dep := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+	ret := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	outSeg := search.CanonicalSegment{
+		From: "TLV", To: "VIE",
+		DepartureTime: dep, MarketingCarrier: "LO", FlightNumber: "LO152",
+	}
+	inSeg := search.CanonicalSegment{
+		From: "VIE", To: "TLV",
+		DepartureTime: ret, MarketingCarrier: "LO", FlightNumber: "LO151",
+	}
+	it := search.CanonicalItinerary{
+		Segments: []search.CanonicalSegment{outSeg, inSeg},
+		Legs: []search.CanonicalLeg{
+			{Segments: []search.CanonicalSegment{outSeg}},
+			{Segments: []search.CanonicalSegment{inSeg}},
+		},
+	}
+	fp := search.CanonicalItineraryFingerprint(it)
+
+	oldGF2 := bookingGF2OffersResolver
+	defer func() { bookingGF2OffersResolver = oldGF2 }()
+	bookingGF2OffersResolver = func(
+		ctx context.Context,
+		session *SearchSession,
+		option *FlightOption,
+		wantItin search.CanonicalItinerary,
+		legIndex int,
+		segmentIndex int,
+	) ([]bookingmatch.BookingOffer, error) {
+		return nil, nil
+	}
+
+	opt := &FlightOption{
+		Source:     "worldairfares",
+		VendorName: "World Airfares",
+		DeepLink:   "https://mcp.worldairfares.com/r/lotOnly",
+		Price:      MonetaryAmount{Amount: 415, Currency: "USD"},
+		Legs: []FlightLeg{
+			{Segments: []FlightSegment{{
+				From: AirportLike{Code: "TLV"}, To: AirportLike{Code: "VIE"},
+				DepartureTime: dep, MarketingCarrier: Carrier{Code: "LO", Name: "LOT Polish Airlines"}, FlightNumber: "LO152",
+			}}},
+			{Segments: []FlightSegment{{
+				From: AirportLike{Code: "VIE"}, To: AirportLike{Code: "TLV"},
+				DepartureTime: ret, MarketingCarrier: Carrier{Code: "LO"}, FlightNumber: "LO151",
+			}}},
+		},
+	}
+	session := &SearchSession{Params: CreateSearchSessionRequest{
+		Origin: "TLV", Destination: "VIE",
+		DepartureDate: "2026-12-21", ReturnDate: "2026-12-28", Adults: 1, Currency: "USD",
+	}}
+	p := 415.0
+	ota := &PublicBookingOffer{
+		Provider: "World Airfares", Domain: "worldairfares.com",
+		URL: "https://mcp.worldairfares.com/r/lotOnly",
+		Price: &p, Currency: "USD", PriceLabel: "itinerary_handoff",
+	}
+	resp := BookingResolveResponse{
+		Found: true, Status: BookingResolveVerified, ItineraryFingerprint: fp,
+		Offer: ota, CheapestOta: ota,
+		Message: "Opens World Airfares with this itinerary selected — confirm the fare before you pay (not a final checkout page).",
+	}
+	ensureDualBookingCompanion(context.Background(), session, opt, it, fp, -1, -1, &resp)
+	if resp.CheapestOta == nil || !strings.Contains(resp.CheapestOta.URL, "mcp.worldairfares.com/r/") {
+		t.Fatalf("WA OTA must remain, got %+v", resp.CheapestOta)
+	}
+	if resp.AirlineDirect == nil {
+		t.Fatal("expected LOT airlineDirect companion for WA-only itinerary")
+	}
+	low := strings.ToLower(resp.AirlineDirect.URL)
+	if !strings.Contains(low, "lot.com") || !strings.Contains(low, "book/availability") {
+		t.Fatalf("expected LOT book/availability airlineDirect, got %q", resp.AirlineDirect.URL)
+	}
+	if !strings.Contains(low, "origin=tlv") || !strings.Contains(low, "destination=vie") {
+		t.Fatalf("LOT prefill missing route: %q", resp.AirlineDirect.URL)
+	}
+	if resp.AirlineDirect.PriceLabel != "airline_direct_prefill" {
+		t.Fatalf("priceLabel=%q want airline_direct_prefill", resp.AirlineDirect.PriceLabel)
+	}
+	if resp.AirlineDirect.Price == nil || *resp.AirlineDirect.Price != 415 {
+		t.Fatalf("LOT prefill must carry search quote, got %v", resp.AirlineDirect.Price)
+	}
+}
+
+func TestEnsureDualBookingCompanion_gfAirlineOnlyGetsKiwiHandoff(t *testing.T) {
+	dep := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	ret := time.Date(2026, 12, 28, 16, 0, 0, 0, time.UTC)
+	outSeg := search.CanonicalSegment{
+		From: "TLV", To: "VIE",
+		DepartureTime: dep, MarketingCarrier: "BZ", FlightNumber: "BZ316",
+	}
+	inSeg := search.CanonicalSegment{
+		From: "VIE", To: "TLV",
+		DepartureTime: ret, MarketingCarrier: "BZ", FlightNumber: "BZ317",
+	}
+	it := search.CanonicalItinerary{
+		Segments: []search.CanonicalSegment{outSeg, inSeg},
+		Legs: []search.CanonicalLeg{
+			{Segments: []search.CanonicalSegment{outSeg}},
+			{Segments: []search.CanonicalSegment{inSeg}},
+		},
+	}
+	fp := search.CanonicalItineraryFingerprint(it)
+
+	oldGF2 := bookingGF2OffersResolver
+	defer func() { bookingGF2OffersResolver = oldGF2 }()
+	bookingGF2OffersResolver = func(
+		ctx context.Context,
+		session *SearchSession,
+		option *FlightOption,
+		wantItin search.CanonicalItinerary,
+		legIndex int,
+		segmentIndex int,
+	) ([]bookingmatch.BookingOffer, error) {
+		return nil, nil
+	}
+
+	opt := &FlightOption{
+		Source: "googleflights2",
+		Price:  MonetaryAmount{Amount: 149, Currency: "USD"},
+		Legs: []FlightLeg{
+			{Segments: []FlightSegment{{
+				From: AirportLike{Code: "TLV"}, To: AirportLike{Code: "VIE"},
+				DepartureTime: dep, MarketingCarrier: Carrier{Code: "BZ", Name: "Bluebird Airways"}, FlightNumber: "BZ316",
+			}}},
+			{Segments: []FlightSegment{{
+				From: AirportLike{Code: "VIE"}, To: AirportLike{Code: "TLV"},
+				DepartureTime: ret, MarketingCarrier: Carrier{Code: "BZ"}, FlightNumber: "BZ317",
+			}}},
+		},
+	}
+	session := &SearchSession{Params: CreateSearchSessionRequest{
+		Origin: "TLV", Destination: "VIE",
+		DepartureDate: "2026-12-21", ReturnDate: "2026-12-28", Adults: 1, Currency: "USD",
+	}}
+	p := 149.0
+	airline := &PublicBookingOffer{
+		Provider: "Bluebird Airways", Domain: "bluebirdair.com",
+		URL: "https://booking.bluebirdair.com/?origin=TLV&destination=VIE&outbound=2026-12-21&inbound=2026-12-28",
+		Price: &p, Currency: "USD", PriceLabel: "airline_direct_prefill",
+	}
+	resp := BookingResolveResponse{
+		Found: true, Status: BookingResolveVerified, ItineraryFingerprint: fp,
+		Offer: airline, AirlineDirect: airline,
+	}
+	ensureDualBookingCompanion(context.Background(), session, opt, it, fp, -1, -1, &resp)
+	if resp.AirlineDirect == nil {
+		t.Fatal("expected airlineDirect to remain")
+	}
+	if resp.CheapestOta == nil {
+		t.Fatal("expected Kiwi third-party search handoff companion")
+	}
+	low := strings.ToLower(resp.CheapestOta.URL)
+	if !strings.Contains(low, "kiwi.com") || !strings.Contains(low, "/search/results/") {
+		t.Fatalf("expected Kiwi search handoff, got %q", resp.CheapestOta.URL)
+	}
+	if !strings.Contains(low, "tel-aviv-israel") || !strings.Contains(low, "vienna-austria") {
+		t.Fatalf("Kiwi handoff missing TLV/VIE slugs: %q", resp.CheapestOta.URL)
+	}
+	if resp.CheapestOta.PriceLabel != "search_prefill" {
+		t.Fatalf("priceLabel=%q want search_prefill", resp.CheapestOta.PriceLabel)
+	}
+	if resp.CheapestOta.Price == nil || *resp.CheapestOta.Price != 149 {
+		t.Fatalf("Kiwi handoff must carry search quote, got %v", resp.CheapestOta.Price)
+	}
+}
+
+func TestBuildLOTSearchURL_andKiwiHandoff(t *testing.T) {
+	lotRT := buildLOTSearchURL("TLV", "VIE", "2026-12-21", "2026-12-28", 1)
+	if !strings.Contains(lotRT, "lot.com") || !strings.Contains(lotRT, "tripType=R") {
+		t.Fatalf("LOT RT URL: %s", lotRT)
+	}
+	lotOW := buildLOTSearchURL("TLV", "VIE", "2026-12-21", "", 1)
+	if !strings.Contains(lotOW, "tripType=O") || strings.Contains(lotOW, "returnDate=") {
+		t.Fatalf("LOT OW URL: %s", lotOW)
+	}
+	kiwi := buildKiwiSearchHandoffURL("TLV", "VIE", "2026-12-21", "2026-12-28")
+	if !strings.Contains(kiwi, "tel-aviv-israel/vienna-austria/2026-12-21/2026-12-28") {
+		t.Fatalf("Kiwi slug URL: %s", kiwi)
+	}
+	if !isAffiliateTemplateBookingURL(lotRT) {
+		t.Fatal("LOT availability URL must classify as affiliate template")
+	}
+	if !airlineDomainForCarrier("lot.com", "LO") {
+		t.Fatal("lot.com must map to LO")
+	}
+}
+
 func TestCodeshareFingerprint_mergesIncompleteFlightNumber(t *testing.T) {
 	dep := time.Date(2027, 1, 5, 9, 50, 0, 0, time.UTC)
 	arr := time.Date(2027, 1, 5, 12, 5, 0, 0, time.UTC)
