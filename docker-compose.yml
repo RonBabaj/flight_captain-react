@@ -22,6 +22,7 @@ services:
       # World Airfares public MCP (search_flights). Default on; set WORLD_AIRFARES_USE_MCP=0 to disable.
       WORLD_AIRFARES_USE_MCP: ${WORLD_AIRFARES_USE_MCP:-1}
       WORLD_AIRFARES_MCP_URL: ${WORLD_AIRFARES_MCP_URL:-https://mcp.worldairfares.com}
+      WORLD_AIRFARES_MCP_TIMEOUT_MS: ${WORLD_AIRFARES_MCP_TIMEOUT_MS:-90000}
       WORLD_AIRFARES_MCP_MIN_INTERVAL_MS: ${WORLD_AIRFARES_MCP_MIN_INTERVAL_MS:-750}
       # Warm loop + sticky headed Chrome (FB-monitor style). Leave FRESH_TAB=0 in prod.
       SCRAPER_WARM_ON_START: ${SCRAPER_WARM_ON_START:-1}
