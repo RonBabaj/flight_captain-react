@@ -13,7 +13,11 @@ set -euo pipefail
 
 APP_ROOT="${FLIGHT_APP_ROOT:-/opt/apps/flight_captain-react}"
 STATE_DIR="${FLIGHT_SCRAPER_STATE_DIR:-/var/lib/flight-scraper}"
-LOCK_FILE="${STATE_DIR}/pull-main.lock"
+# Shared flock path: timer runs as root, GHA ship as the SSH ship user. A lock
+# under STATE_DIR often ends up root-owned 0644 and then that user cannot open
+# it (Permission denied). /var/lock is sticky+world-writable; widen mode after
+# create so the other user can flock next time.
+LOCK_FILE="${VPS_PULL_MAIN_LOCK:-/var/lock/flyfix-pull-main.lock}"
 ROLLOUT_SHA_FILE="${STATE_DIR}/rollout-sha"
 LOG_TAG="pull-main"
 BUILD_HOST_LOCK="${VPS_DOCKER_BUILD_LOCK:-/var/lock/vps-docker-build.lock}"
@@ -69,7 +73,7 @@ mark_changed_paths() {
 }
 
 restart_hold_watch() {
-  # Unlock before spawn so the child cannot inherit pull-main.lock on fd 9.
+  # Unlock before spawn so the child cannot inherit the rollout flock on fd 9.
   flock -u 9 2>/dev/null || true
   if [[ -x scripts/vps/start-px-x11-hold-watch.sh ]]; then
     bash scripts/vps/start-px-x11-hold-watch.sh --restart || true
@@ -168,7 +172,14 @@ local_build_images() {
 }
 
 mkdir -p "$STATE_DIR"
+# If a previous root timer left an unwritable lock, reclaim it so GHA ship can proceed.
+if [[ -e "$LOCK_FILE" && ! -w "$LOCK_FILE" ]]; then
+  if command -v sudo >/dev/null 2>&1; then
+    sudo -n chmod a+rw "$LOCK_FILE" 2>/dev/null || sudo -n rm -f "$LOCK_FILE" 2>/dev/null || true
+  fi
+fi
 exec 9>"$LOCK_FILE"
+chmod a+rw "$LOCK_FILE" 2>/dev/null || true
 if ! flock -n 9; then
   log "another rollout running — skip"
   exit 0

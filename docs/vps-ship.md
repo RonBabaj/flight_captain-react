@@ -29,7 +29,13 @@ Each image is tagged `:<commit-sha>` and `:latest` (names lowercased).
    - existing heal/setup: Flight Chrome skip-if-up, watchdog install, scraper
      warm, PX hold watch, edge proxy ensure
    - status/log under `/var/lib/flight-scraper/gha-ship.*`
-3. **confirm** — public health `gitSha` (and SSH stamp fallback), same as before.
+3. **confirm** — public health `gitSha` (and SSH stamp fallback) **plus** SSH
+   inspect that `flyfix-api` / `flyfix-frontend` / `flight-scraper` are running
+   `ghcr.io/...` images (sha or `:latest`). A matching gitSha alone is not
+   enough (local builds can stamp the same SHA without a GHCR pull).
+
+Rollout flock: `/var/lock/flyfix-pull-main.lock` (shared by root timer and the
+SSH ship user). Do not use a root-owned lock under `/var/lib/flight-scraper`.
 
 Secrets unchanged: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`.
 

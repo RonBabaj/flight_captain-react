@@ -236,7 +236,8 @@ unset GITHUB_TOKEN
 git checkout --detach --force FETCH_HEAD
 # Keep origin/main tracking URL without embedding the token.
 git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
-chmod +x scripts/vps/pull-main.sh scripts/gha_vps_ship.sh
+# Scripts are often root-owned on the VPS after timer installs; already +x is enough.
+chmod +x scripts/vps/pull-main.sh scripts/gha_vps_ship.sh 2>/dev/null || true
 REMOTE
 
 _run_remote_ship_bg

@@ -125,7 +125,8 @@ jobs:
           FLYFIX_USE_GHCR: "1"
         run: |
           set -euo pipefail
-          chmod +x scripts/gha_vps_ship.sh scripts/vps/pull-main.sh
+          # Runner checkout is already +x; remote chmod is best-effort (root-owned scripts).
+          chmod +x scripts/gha_vps_ship.sh scripts/vps/pull-main.sh || true
           ./scripts/gha_vps_ship.sh
 
       - name: Best-effort timer nudge (SSH fallback when ship step failed)
@@ -243,6 +244,57 @@ jobs:
             return 0
           }
 
+          # shellcheck disable=SC2317
+          fetch_ssh_ghcr_images_ok() {
+            # Require Fly-Fix containers to actually run GHCR images for EXPECT_SHA
+            # (or :latest). A matching /health gitSha alone can be a false green from
+            # an earlier local build while the GHA pull/recreate still failed.
+            if [[ -z "${KEY_FILE}" ]]; then
+              return 1
+            fi
+            local out
+            set +e
+            out="$(ssh -i "$KEY_FILE" \
+              -o StrictHostKeyChecking=no \
+              -o ConnectTimeout=20 \
+              -o BatchMode=yes \
+              -o IdentitiesOnly=yes \
+              "${VPS_USER}@${VPS_HOST}" \
+              'for c in flyfix-api flyfix-frontend flight-scraper; do docker inspect "$c" --format "{{.Name}} {{.Config.Image}}" 2>/dev/null || echo "$c missing"; done' \
+              2>/tmp/ship-ssh-images.err)"
+            local rc=$?
+            set -e
+            if [[ "$rc" -ne 0 ]]; then
+              echo "  ssh image inspect failed rc=$rc err=$(tr '\n' ' ' </tmp/ship-ssh-images.err | head -c 200)" >&2
+              return 1
+            fi
+            echo "  containers: $(printf '%s' "$out" | tr '\n' ' | ')" >&2
+            local line name img ok=0
+            while IFS= read -r line; do
+              [[ -z "$line" ]] && continue
+              name="${line%% *}"
+              img="${line#* }"
+              case "$name" in
+                /flyfix-api|flyfix-api|/flyfix-frontend|flyfix-frontend|/flight-scraper|flight-scraper) ;;
+                *) echo "  unexpected inspect line: $line" >&2; return 1 ;;
+              esac
+              if [[ "$img" != ghcr.io/* ]]; then
+                echo "  $name still on non-GHCR image: $img" >&2
+                return 1
+              fi
+              if [[ "$img" != *":${EXPECT_SHA}" && "$img" != *:latest ]]; then
+                echo "  $name image tag is not EXPECT_SHA or latest: $img" >&2
+                return 1
+              fi
+              ok=$((ok + 1))
+            done <<< "$out"
+            if [[ "$ok" -lt 3 ]]; then
+              echo "  expected 3 Fly-Fix containers on GHCR, got $ok" >&2
+              return 1
+            fi
+            return 0
+          }
+
           # Only JSON health endpoints — fly-fix.com/api/health is the SPA HTML shell.
           URLS=(
             "https://api.fly-fix.com/health"
@@ -280,9 +332,13 @@ jobs:
             for got in "${candidates[@]}"; do
               echo "[$i/$max_loops] check candidate gitSha=$got"
               if python3 scripts/ci/sha_covers_expect.py "$EXPECT_SHA" "$got" "$GH_REPO"; then
-                echo "VPS ship confirmed (live covers $EXPECT_SHA via $got)"
-                confirmed=1
-                break
+                echo "live gitSha covers $EXPECT_SHA via $got — checking GHCR containers…"
+                if fetch_ssh_ghcr_images_ok; then
+                  echo "VPS ship confirmed (gitSha + GHCR images for Fly-Fix only)"
+                  confirmed=1
+                  break
+                fi
+                echo "gitSha matches but containers are not on GHCR yet (or SSH inspect failed)"
               fi
             done
             if [[ "$confirmed" -eq 1 ]]; then
@@ -292,7 +348,9 @@ jobs:
           done
 
           echo "Timed out waiting for VPS pull."
+          echo "ssh_ship outcome was ${SSH_SHIP_OK}."
           echo "Ensure GHCR packages are readable by this repo's Actions token,"
           echo "flyfix-pull-main.timer is installed/active on the VPS,"
-          echo "and that GA can reach api.fly-fix.com OR SSH to read git-sha."
+          echo "SSH ship user can flock /var/lock/flyfix-pull-main.lock,"
+          echo "and that GA can reach api.fly-fix.com OR SSH to read git-sha + container images."
           exit 1

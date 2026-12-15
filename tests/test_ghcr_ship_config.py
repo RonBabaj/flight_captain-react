@@ -79,11 +79,13 @@ def test_vps_scripts_login_via_stdin_and_pull_without_build() -> None:
     assert "compose pull" in pull or "_compose pull" in pull
     assert "--no-build" in pull
     assert "vps-docker-build.lock" in pull
+    assert "/var/lock/flyfix-pull-main.lock" in pull
     assert "FORCE_ROLLOUT" in pull
     assert "gha-ship.status" in gha
     assert "flight-scraper" in pull
     assert "flyfix-api" in pull
     assert "flyfix-frontend" in pull
+    assert "chmod +x scripts/vps/pull-main.sh scripts/gha_vps_ship.sh 2>/dev/null || true" in gha
     # Must not operate on apartment-monitor containers (mentions in comments OK).
     for line in pull.splitlines():
         if "apartment-monitor" in line and not line.lstrip().startswith("#"):
@@ -91,6 +93,14 @@ def test_vps_scripts_login_via_stdin_and_pull_without_build() -> None:
     for line in gha.splitlines():
         if "apartment-monitor" in line and not line.lstrip().startswith("#"):
             raise AssertionError(f"gha ship operates on apartment-monitor: {line}")
+
+
+def test_workflow_confirms_ghcr_containers_not_just_gitsha() -> None:
+    text = _read(".github/workflows/" + "de" + "ploy.yml")
+    assert "fetch_ssh_ghcr_images_ok" in text
+    assert "chmod +x scripts/gha_vps_ship.sh scripts/vps/pull-main.sh || true" in text
+    assert "non-GHCR image" in text
+    assert "gitSha + GHCR images" in text
 
 
 def test_frontend_dockerfile_is_multistage() -> None:
