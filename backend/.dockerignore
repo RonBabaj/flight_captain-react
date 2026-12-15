@@ -4,7 +4,7 @@
 .env
 .env.*
 **/.DS_Store
+# Runtime volume on the VPS (./backend-data), not the embedded data/ tree.
 backend-data
-data
 *.test
 *_test.go

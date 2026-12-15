@@ -98,3 +98,19 @@ def test_frontend_dockerfile_is_multistage() -> None:
     assert "AS builder" in text
     assert "expo export" in text or "npm run build" in text
     assert "nginx:alpine" in text
+
+
+def test_backend_dockerignore_keeps_embed_data() -> None:
+    # go:embed needs backend/data/* and backend/search/data/* in the build context.
+    text = _read("backend/.dockerignore")
+    lines = [
+        ln.strip()
+        for ln in text.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    assert "data" not in lines
+    assert "data/" not in lines
+    assert "search/data" not in lines
+    assert (ROOT / "backend/data/explore_airport_codes.txt").is_file()
+    assert (ROOT / "backend/data/explore_airport_coords.tsv").is_file()
+    assert (ROOT / "backend/search/data/country_airports.tsv").is_file()
