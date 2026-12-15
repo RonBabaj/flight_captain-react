@@ -5,9 +5,36 @@ const { offerTemplate, segment } = require('../normalize');
 const DEFAULT_MCP_URL = 'https://mcp.worldairfares.com';
 const PROTOCOL_VERSION = '2024-11-05';
 const VENDOR = 'World Airfares';
+/** Default per-RPC timeout. VPS→MCP init alone can be 10–15s+ under load; full search+pages often 20–40s. */
+const DEFAULT_MCP_TIMEOUT_MS = 90_000;
+const MAX_TRANSIENT_RETRIES = 1;
 
 let lastCallAt = 0;
 let paceChain = Promise.resolve();
+
+function isTransientMcpError(err) {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const name = String(err?.name || '').toLowerCase();
+  return (
+    name === 'timeouterror' ||
+    name === 'aborterror' ||
+    msg.includes('aborted due to timeout') ||
+    msg.includes('the operation was aborted') ||
+    msg.includes('timed out') ||
+    msg.includes('timeout') ||
+    msg.includes('fetch failed') ||
+    msg.includes('econnreset') ||
+    msg.includes('econnrefused') ||
+    msg.includes('etimedout') ||
+    msg.includes('socket hang up')
+  );
+}
+
+function formatMcpError(err) {
+  if (isTransientMcpError(err)) return 'timed out';
+  const raw = String(err?.message || err || 'unknown error').trim();
+  return raw.slice(0, 160);
+}
 
 /**
  * Soft pacing between MCP calls (undocumented rate limits).
@@ -68,7 +95,7 @@ async function mcpRpc(url, payload, { sessionId, timeoutMs } = {}) {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(timeoutMs || 45_000),
+    signal: AbortSignal.timeout(timeoutMs || DEFAULT_MCP_TIMEOUT_MS),
   });
   const nextSession =
     resp.headers.get('mcp-session-id') || resp.headers.get('Mcp-Session-Id') || sessionId || '';
@@ -325,6 +352,39 @@ async function collectOffers(url, sessionId, args, { timeoutMs, minIntervalMs, m
  * Official World Airfares public MCP (https://mcp.worldairfares.com) — keyless search_flights.
  * Returns the same { offers, error } shape as scrapeKiwi / scrapeKiwiMcp.
  */
+async function runMcpSearch(url, args, { timeoutMs, minIntervalMs, maxOffers, req }) {
+  // Do not hard-cap initialize below the search timeout — VPS Docker→MCP RTT
+  // for initialize alone has been observed at ~12s and occasionally >15s.
+  const initTimeoutMs = Math.max(timeoutMs, 30_000);
+  const init = await mcpRpc(
+    url,
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: 'fly-fix', version: '1.0.0' },
+      },
+    },
+    { timeoutMs: initTimeoutMs },
+  );
+  let sessionId = init.sessionId || '';
+  await mcpRpc(
+    url,
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { sessionId, timeoutMs: Math.min(timeoutMs, 15_000) },
+  ).catch(() => null);
+
+  const payload = await collectOffers(url, sessionId, args, {
+    timeoutMs,
+    minIntervalMs,
+    maxOffers,
+  });
+  return parseMcpOffers(payload, req, maxOffers);
+}
+
 async function scrapeWorldAirfares(req, config = {}) {
   if (config.dryRun) {
     return { offers: [], error: 'dry run' };
@@ -333,40 +393,42 @@ async function scrapeWorldAirfares(req, config = {}) {
     return { offers: [], error: 'world airfares mcp disabled', via: 'mcp' };
   }
   const url = mcpEndpoint(config);
-  const timeoutMs = Math.max(Number(config.worldAirfaresMcpTimeoutMs) || 45_000, 10_000);
+  const timeoutMs = Math.max(
+    Number(config.worldAirfaresMcpTimeoutMs) || DEFAULT_MCP_TIMEOUT_MS,
+    30_000,
+  );
   const minIntervalMs = Math.max(Number(config.worldAirfaresMcpMinIntervalMs) || 750, 0);
   const maxOffers = Math.min(Number(config.maxOffersPerSite) || 40, 60);
   const args = buildSearchArgs(req);
 
   try {
     const offers = await withMcpPace(minIntervalMs, async () => {
-      const init = await mcpRpc(
-        url,
-        {
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'initialize',
-          params: {
-            protocolVersion: PROTOCOL_VERSION,
-            capabilities: {},
-            clientInfo: { name: 'fly-fix', version: '1.0.0' },
-          },
-        },
-        { timeoutMs: Math.min(timeoutMs, 15_000) },
-      );
-      let sessionId = init.sessionId || '';
-      await mcpRpc(
-        url,
-        { jsonrpc: '2.0', method: 'notifications/initialized' },
-        { sessionId, timeoutMs: 10_000 },
-      ).catch(() => null);
-
-      const payload = await collectOffers(url, sessionId, args, {
-        timeoutMs,
-        minIntervalMs,
-        maxOffers,
-      });
-      return parseMcpOffers(payload, req, maxOffers);
+      let lastErr;
+      for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
+        try {
+          if (attempt > 0) {
+            // Brief backoff before re-init; still inside pace lock so we do not stampede.
+            await new Promise((r) => setTimeout(r, 750 + attempt * 500));
+            console.warn(
+              `[flight-scraper] worldairfares mcp retry attempt=${attempt} after=${String(
+                lastErr?.message || lastErr,
+              ).slice(0, 80)}`,
+            );
+          }
+          return await runMcpSearch(url, args, {
+            timeoutMs,
+            minIntervalMs,
+            maxOffers,
+            req,
+          });
+        } catch (err) {
+          lastErr = err;
+          if (!isTransientMcpError(err) || attempt >= MAX_TRANSIENT_RETRIES) {
+            throw err;
+          }
+        }
+      }
+      throw lastErr;
     });
     return {
       offers,
@@ -374,7 +436,7 @@ async function scrapeWorldAirfares(req, config = {}) {
       via: 'mcp',
     };
   } catch (err) {
-    return { offers: [], error: `world airfares mcp: ${err.message || err}`, via: 'mcp' };
+    return { offers: [], error: `world airfares mcp: ${formatMcpError(err)}`, via: 'mcp' };
   }
 }
 
@@ -386,7 +448,10 @@ module.exports = {
   extractToolPayload,
   parseSseOrJson,
   parseDurationHours,
+  isTransientMcpError,
+  formatMcpError,
   VENDOR,
+  DEFAULT_MCP_TIMEOUT_MS,
   // test helpers
   _resetPaceForTests() {
     lastCallAt = 0;

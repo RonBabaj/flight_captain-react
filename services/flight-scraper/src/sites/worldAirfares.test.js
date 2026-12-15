@@ -11,6 +11,8 @@ const {
   extractToolPayload,
   parseSseOrJson,
   parseDurationHours,
+  isTransientMcpError,
+  formatMcpError,
   VENDOR,
 } = require('./worldAirfares');
 
@@ -134,4 +136,13 @@ test('parseMcpOffers drops round-trips missing inbound when returnDate set', () 
   };
   const offers = parseMcpOffers(payload, req);
   assert.equal(offers.length, 0);
+});
+
+test('isTransientMcpError / formatMcpError map AbortSignal timeouts cleanly', () => {
+  const abort = new Error('The operation was aborted due to timeout');
+  abort.name = 'TimeoutError';
+  assert.equal(isTransientMcpError(abort), true);
+  assert.equal(formatMcpError(abort), 'timed out');
+  assert.equal(isTransientMcpError(new Error('mcp http 500: boom')), false);
+  assert.match(formatMcpError(new Error('mcp http 500: boom')), /mcp http 500/);
 });

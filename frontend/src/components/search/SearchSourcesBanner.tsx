@@ -98,10 +98,21 @@ function formatProviderError(raw: string): string {
   }
   if (lower.includes('site time budget')) return 'timed out';
   if (lower.includes('context deadline')) return 'timed out';
+  if (
+    lower.includes('aborted due to timeout') ||
+    lower.includes('the operation was aborted') ||
+    lower.includes('timeouterror') ||
+    /\bmcp:\s*timed out\b/.test(lower) ||
+    /\btimed out\b/.test(lower)
+  ) {
+    return 'timed out';
+  }
   if (lower.includes('gf2_empty_upstream')) return 'no Google Flights offers for this route';
   if (/^no offers\b/i.test(s) || /no offers parsed/i.test(s)) {
     return 'no offers for this route';
   }
+  // Strip noisy MCP prefixes once known cases are mapped.
+  s = s.replace(/^world airfares mcp:\s*/i, '').replace(/^kiwi mcp:\s*/i, '');
   return s.length > 120 ? `${s.slice(0, 117)}…` : s;
 }
 
@@ -163,45 +174,85 @@ type ProviderChip = {
   line: string;
 };
 
+function siteToChip(site: ProviderSiteStat, t: (key: string) => string): ProviderChip {
+  const label = labelForProvider(site.provider, t);
+  const gov = formatSkyGovernorStatus(site);
+  if (gov) {
+    return { id: site.provider, label, tone: 'warn', line: gov };
+  }
+  const err = site.error?.trim();
+  if (err) {
+    return {
+      id: site.provider,
+      label,
+      tone: 'fail',
+      line: formatProviderError(err) || t('search_source_failed'),
+    };
+  }
+  if ((site.results ?? 0) > 0) {
+    return { id: site.provider, label, tone: 'ok', line: String(site.results) };
+  }
+  const note = site.note?.trim() ? formatProviderError(site.note) : '';
+  return {
+    id: site.provider,
+    label,
+    tone: 'warn',
+    line: note || t('search_source_failed'),
+  };
+}
+
 function providerChips(stats: ProviderSearchStats[], t: (key: string) => string): ProviderChip[] {
-  return stats.map((s) => {
+  const chips: ProviderChip[] = [];
+  for (const s of stats) {
+    // Expand multisite into one chip per OTA — avoids a single merged
+    // "Kiwi + World Airfares + Skyscanner" chip when only one source failed.
+    if (s.provider === 'multisite' && s.siteStats?.length) {
+      for (const site of s.siteStats) {
+        chips.push(siteToChip(site, t));
+      }
+      continue;
+    }
     const label = labelForProvider(s.provider, t);
     // Prefer per-site lines when present — a top-level multisite error like
     // "…perimeterx captcha" otherwise collapses to "Kiwi + Skyscanner blocked by
     // bot protection" even when Kiwi only returned an empty route.
     if (hasSiteDegradation(s.siteStats)) {
-      return {
+      chips.push({
         id: s.provider,
         label,
         tone: 'warn',
         line: summarizeSiteStats(s.siteStats!, t),
-      };
+      });
+      continue;
     }
     if (s.error?.trim()) {
       const detail = formatProviderError(s.error);
-      return {
+      chips.push({
         id: s.provider,
         label,
         tone: 'fail',
         line: detail || t('search_source_failed'),
-      };
+      });
+      continue;
     }
     if ((s.results ?? 0) > 0) {
-      return {
+      chips.push({
         id: s.provider,
         label,
         tone: 'ok',
         line: String(s.results),
-      };
+      });
+      continue;
     }
     const note = s.note?.trim() ? formatProviderError(s.note) : '';
-    return {
+    chips.push({
       id: s.provider,
       label,
       tone: 'warn',
       line: note || t('search_source_failed'),
-    };
-  });
+    });
+  }
+  return chips;
 }
 
 interface SearchSourcesBannerProps {

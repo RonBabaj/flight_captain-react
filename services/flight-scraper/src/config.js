@@ -64,6 +64,7 @@ module.exports = {
    */
   useWorldAirfaresMcp: process.env.WORLD_AIRFARES_USE_MCP !== '0',
   worldAirfaresMcpUrl: (process.env.WORLD_AIRFARES_MCP_URL || 'https://mcp.worldairfares.com').trim(),
-  worldAirfaresMcpTimeoutMs: Number(process.env.WORLD_AIRFARES_MCP_TIMEOUT_MS || 45_000),
+  // VPS Docker→MCP can take 20–40s for search+pages; 45s left no headroom after slow init.
+  worldAirfaresMcpTimeoutMs: Number(process.env.WORLD_AIRFARES_MCP_TIMEOUT_MS || 90_000),
   worldAirfaresMcpMinIntervalMs: Number(process.env.WORLD_AIRFARES_MCP_MIN_INTERVAL_MS || 750),
 };
