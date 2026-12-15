@@ -81,6 +81,14 @@ services:
     expose:
       - "3099"
     shm_size: "1gb"
+    # Cover crash/restart: unless-stopped already above; healthcheck so compose
+    # and pull-main can wait until /health answers after a recreate.
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3099/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   flyfix-api:
     container_name: flyfix-api
@@ -97,7 +105,8 @@ services:
       # No GF2 stagger when scraper is primary (set >0 only if you still run GF2 alongside and want OTA-first PARTIAL).
       UNIFIED_SEARCH_FAST_DELAY_MS: ${UNIFIED_SEARCH_FAST_DELAY_MS:-0}
     depends_on:
-      - flight-scraper
+      flight-scraper:
+        condition: service_healthy
     volumes:
       - ./backend-data:/app/data
       # Hold PASS writes sky-quiet-until here — API invalidates sticky PX siteStats/cache.

@@ -115,7 +115,7 @@ export async function createSearchSession(
 }
 
 function isTransientSearchError(message: string): boolean {
-  return /temporarily unavailable|rate limit|try again|timed out|timeout|gateway|502|503|504|all providers failed|flight search failed|outbound search failed|outbound leg|load failed|failed to fetch|could not reach/i.test(
+  return /temporarily unavailable|rate limit|try again|timed out|timeout|gateway|502|503|504|all providers failed|flight search failed|outbound search failed|outbound leg|load failed|failed to fetch|could not reach|connection refused|connection reset|\beof\b|restarting/i.test(
     message
   );
 }

@@ -107,6 +107,18 @@ function formatProviderError(raw: string): string {
   ) {
     return 'timed out';
   }
+  // Ship / compose recreate of flight-scraper — never show raw Post "…": EOF.
+  if (
+    lower.includes('multisite scraper request') ||
+    lower.includes('connection refused') ||
+    lower.includes('connection reset') ||
+    /:\s*eof\b/.test(lower) ||
+    lower.endsWith('eof') ||
+    lower.includes('broken pipe') ||
+    (lower.includes('post "') && lower.includes('flight-scraper'))
+  ) {
+    return 'temporarily unavailable (restarting)';
+  }
   if (lower.includes('gf2_empty_upstream')) return 'no Google Flights offers for this route';
   if (/^no offers\b/i.test(s) || /no offers parsed/i.test(s)) {
     return 'no offers for this route';
