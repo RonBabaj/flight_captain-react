@@ -77,6 +77,25 @@ def test_vps_scripts_login_via_stdin_and_pull_without_build() -> None:
             assert "--password " not in line
             assert "-p " not in line.split("docker login", 1)[1]
     assert "compose pull" in pull or "_compose pull" in pull
+    # `timeout` cannot exec a bash function; pull/build must use `docker compose` directly.
+    assert "timeout --signal=TERM" in pull
+    assert "docker compose pull" in pull
+    assert "docker compose -f docker-compose.yml -f docker-compose.build.yml build" in pull
+    for i, line in enumerate(pull.splitlines()):
+        stripped = line.strip()
+        if "_compose" not in stripped and "_compose_build" not in stripped:
+            continue
+        # Look at this line plus the previous (timeout often wraps the next line).
+        window = "\n".join(pull.splitlines()[max(0, i - 1) : i + 1])
+        if "timeout " in window and (
+            "_compose pull" in window
+            or "_compose_build build" in window
+            or stripped.startswith("_compose ")
+            or stripped.startswith("_compose_build ")
+        ):
+            raise AssertionError(
+                f"timeout must not invoke bash function _compose/_compose_build near: {stripped}"
+            )
     assert "--no-build" in pull
     assert "vps-docker-build.lock" in pull
     assert "/var/lock/flyfix-pull-main.lock" in pull
