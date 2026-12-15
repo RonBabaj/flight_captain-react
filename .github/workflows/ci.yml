@@ -48,6 +48,25 @@ jobs:
       - name: partial-search-verify.sh
         run: ./scripts/partial-search-verify.sh
 
+  ghcr-ship-config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyyaml pytest
+      - name: Bash syntax check (ship scripts)
+        run: |
+          bash -n scripts/gha_vps_ship.sh
+          bash -n scripts/vps/pull-main.sh
+      - name: GHCR ship config tests
+        run: python -m pytest -q tests/test_ghcr_ship_config.py
+
   prod-smoke:
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch'

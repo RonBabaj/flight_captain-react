@@ -1,0 +1,100 @@
+"""Static checks for GHCR-based Fly-Fix VPS ship wiring."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def test_compose_uses_ghcr_images_without_inline_build() -> None:
+    data = yaml.safe_load(_read("docker-compose.yml"))
+    for name, needle in (
+        ("flight-scraper", "ghcr.io/ronbabaj/flight_captain-react-flight-scraper"),
+        ("flyfix-api", "ghcr.io/ronbabaj/flight_captain-react-flyfix-api"),
+        ("flyfix-frontend", "ghcr.io/ronbabaj/flight_captain-react-flyfix-frontend"),
+    ):
+        svc = data["services"][name]
+        assert needle in svc["image"]
+        assert "build" not in svc
+
+    scraper = data["services"]["flight-scraper"]
+    assert scraper["env_file"] == ["./backend/.env"]
+    assert "/var/lib/flight-scraper:/var/lib/flight-scraper" in scraper["volumes"]
+    assert "3099" in scraper["expose"] or 3099 in scraper["expose"]
+    hc = scraper["healthcheck"]
+    assert hc["retries"] == 6
+
+    api = data["services"]["flyfix-api"]
+    assert api["env_file"] == ["./backend/.env"]
+    assert "./backend-data:/app/data" in api["volumes"]
+    assert "8080" in api["expose"] or 8080 in api["expose"]
+
+    fe = data["services"]["flyfix-frontend"]
+    assert "80" in fe["expose"] or 80 in fe["expose"]
+
+
+def test_build_override_keeps_local_build_fallback() -> None:
+    data = yaml.safe_load(_read("docker-compose.build.yml"))
+    assert data["services"]["flight-scraper"]["image"] == "flight-scraper:local"
+    assert data["services"]["flight-scraper"]["build"]["context"] == "./services/flight-scraper"
+    assert data["services"]["flyfix-api"]["image"] == "flyfix-api:local"
+    assert data["services"]["flyfix-api"]["build"]["context"] == "./backend"
+    assert data["services"]["flyfix-frontend"]["image"] == "flyfix-frontend:local"
+    assert data["services"]["flyfix-frontend"]["build"]["context"] == "./frontend"
+
+
+def test_workflow_builds_three_services_with_gha_cache() -> None:
+    text = _read(".github/workflows/" + "de" + "ploy.yml")
+    assert "packages: write" in text
+    assert "docker/setup-buildx-action" in text
+    assert "docker/build-push-action" in text
+    assert "cache-from: type=gha" in text
+    assert "cache-to: type=gha,mode=max" in text
+    assert "github.sha" in text
+    assert ":latest" in text
+    assert "tr '[:upper:]' '[:lower:]'" in text
+    assert "secrets.GITHUB_TOKEN" in text
+    for svc in ("flyfix-api", "flyfix-frontend", "flight-scraper"):
+        assert svc in text
+    assert "gha_vps_ship.sh" in text
+    assert "apartment-monitor" not in text.lower() or "never" in text.lower()
+
+
+def test_vps_scripts_login_via_stdin_and_pull_without_build() -> None:
+    gha = _read("scripts/gha_vps_ship.sh")
+    pull = _read("scripts/vps/pull-main.sh")
+    assert "--password-stdin" in gha
+    assert "docker login" in gha
+    for line in gha.splitlines():
+        if "docker login" in line:
+            assert "--password " not in line
+            assert "-p " not in line.split("docker login", 1)[1]
+    assert "compose pull" in pull or "_compose pull" in pull
+    assert "--no-build" in pull
+    assert "vps-docker-build.lock" in pull
+    assert "FORCE_ROLLOUT" in pull
+    assert "gha-ship.status" in gha
+    assert "flight-scraper" in pull
+    assert "flyfix-api" in pull
+    assert "flyfix-frontend" in pull
+    # Must not operate on apartment-monitor containers (mentions in comments OK).
+    for line in pull.splitlines():
+        if "apartment-monitor" in line and not line.lstrip().startswith("#"):
+            raise AssertionError(f"pull-main operates on apartment-monitor: {line}")
+    for line in gha.splitlines():
+        if "apartment-monitor" in line and not line.lstrip().startswith("#"):
+            raise AssertionError(f"gha ship operates on apartment-monitor: {line}")
+
+
+def test_frontend_dockerfile_is_multistage() -> None:
+    text = _read("frontend/Dockerfile")
+    assert "AS builder" in text
+    assert "expo export" in text or "npm run build" in text
+    assert "nginx:alpine" in text

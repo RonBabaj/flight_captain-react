@@ -1,0 +1,26 @@
+# Local / emergency image build override (no GHCR).
+#
+# Usage on the VPS or a laptop:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml \
+#     up -d --build --remove-orphans flight-scraper flyfix-api flyfix-frontend
+#
+# Tags images as *:local so they do not collide with the GHCR tags used by
+# normal GitHub Actions ships. Wrap builds in:
+#   flock /var/lock/vps-docker-build.lock …
+# when sharing dockerd with apartment-monitor on the same host.
+
+services:
+  flight-scraper:
+    image: flight-scraper:local
+    build:
+      context: ./services/flight-scraper
+
+  flyfix-api:
+    image: flyfix-api:local
+    build:
+      context: ./backend
+
+  flyfix-frontend:
+    image: flyfix-frontend:local
+    build:
+      context: ./frontend

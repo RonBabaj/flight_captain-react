@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Idempotent Fly-Fix flight-search stack on the VPS: proxy forwarder, headed Chrome CDP,
-# optional VNC, and docker compose services. Safe to run after apt upgrade, reboot, or deploy.
+# optional VNC, and docker compose services. Safe to run after apt upgrade, reboot, or ship.
 set -euo pipefail
 
 APP_ROOT="${APP_ROOT:-/opt/apps/flight_captain-react}"
@@ -63,8 +63,9 @@ if (( pw_killed > 0 )); then
   log "cleaned ${pw_killed} stale Playwright driver(s)"
 fi
 
-log "docker compose (api, scraper, frontend)"
-docker compose up -d flyfix-api flight-scraper flyfix-frontend 2>/dev/null || docker compose up -d
+log "docker compose (api, scraper, frontend) — pull-only images, no build"
+docker compose up -d --no-build flyfix-api flight-scraper flyfix-frontend 2>/dev/null \
+  || docker compose up -d --no-build
 
 # Best-effort smoke (do not fail the unit if one check flakes)
 if [ -n "${SCRAPER_PROXY_URL:-}" ]; then

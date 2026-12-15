@@ -1,0 +1,10 @@
+.git
+.gitignore
+*.md
+.env
+.env.*
+**/.DS_Store
+backend-data
+data
+*.test
+*_test.go
