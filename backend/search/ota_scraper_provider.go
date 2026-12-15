@@ -487,28 +487,11 @@ func (p *OtaScraperProvider) searchSingle(ctx context.Context, req SearchRequest
 		CheckedBags:   req.IncludeCheckedBag,
 		Sites:         p.sites,
 	}
-	payload, _ := json.Marshal(body)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/v1/search", bytes.NewReader(payload))
+	first, err := p.postScrape(ctx, body)
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if p.token != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+p.token)
-	}
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("multisite scraper request: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("multisite scraper status %d: %s", resp.StatusCode, truncateStr(string(raw), 200))
-	}
-	var parsed otaScraperSearchResponse
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, fmt.Errorf("multisite scraper parse: %w", err)
-	}
+	parsed := *first
 	p.setLastSiteStats(siteStatsFromScrapeResults(parsed.Sites))
 	results := flattenOtaScraperResponse(parsed, req)
 	for _, s := range parsed.Sites {
@@ -620,31 +603,83 @@ func skyGovernorDeferralWaitMs(sites []otaScraperSiteResult) (int64, bool) {
 	return maxWait, found
 }
 
-// postScrape issues one /v1/search call and returns the parsed body.
+// scraperConnRetryAttempts is the total tries for transport blips (compose
+// recreate, brief restart). Keep small — search soft deadlines are tight.
+const scraperConnRetryAttempts = 3
+
+// isTransientScraperConnErr is true for connection drops to flight-scraper
+// (EOF / refused / reset) that often succeed once the container is back.
+func isTransientScraperConnErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "context canceled") || strings.Contains(msg, "context deadline") {
+		return false
+	}
+	return strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "no such host") ||
+		strings.Contains(msg, "network is unreachable") ||
+		strings.Contains(msg, ": eof") ||
+		strings.HasSuffix(msg, "eof") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "server closed idle connection") ||
+		strings.Contains(msg, "connection closed")
+}
+
+// postScrape issues /v1/search and returns the parsed body.
+// Transient connection errors retry briefly so a ship-time scraper restart
+// does not surface as a raw "Post … EOF" chip.
 func (p *OtaScraperProvider) postScrape(ctx context.Context, body otaScraperSearchRequest) (*otaScraperSearchResponse, error) {
-	payload, _ := json.Marshal(body)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/v1/search", bytes.NewReader(payload))
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if p.token != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+p.token)
+	var lastErr error
+	for attempt := 1; attempt <= scraperConnRetryAttempts; attempt++ {
+		if attempt > 1 {
+			backoff := time.Duration(attempt-1) * 400 * time.Millisecond
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+			log.Printf("[MULTISITE] scraper connection retry %d/%d after: %v", attempt, scraperConnRetryAttempts, lastErr)
+		}
+		httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/v1/search", bytes.NewReader(payload))
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if p.token != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+p.token)
+		}
+		resp, doErr := p.client.Do(httpReq)
+		if doErr != nil {
+			lastErr = doErr
+			if isTransientScraperConnErr(doErr) && attempt < scraperConnRetryAttempts {
+				continue
+			}
+			return nil, fmt.Errorf("multisite scraper request: %w", doErr)
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("multisite scraper status %d: %s", resp.StatusCode, truncateStr(string(raw), 200))
+		}
+		var parsed otaScraperSearchResponse
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return nil, fmt.Errorf("multisite scraper parse: %w", err)
+		}
+		return &parsed, nil
 	}
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("multisite scraper request: %w", err)
+	if lastErr != nil {
+		return nil, fmt.Errorf("multisite scraper request: %w", lastErr)
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("multisite scraper status %d: %s", resp.StatusCode, truncateStr(string(raw), 200))
-	}
-	var parsed otaScraperSearchResponse
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, fmt.Errorf("multisite scraper parse: %w", err)
-	}
-	return &parsed, nil
+	return nil, fmt.Errorf("multisite scraper request: unavailable")
 }
 
 // markSiteStatsCacheHit copies stats and marks each as a cache hit for UI notes.

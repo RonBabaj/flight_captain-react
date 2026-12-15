@@ -245,8 +245,21 @@ up_args=(flight-scraper flyfix-api flyfix-frontend)
 docker compose up -d --remove-orphans --no-deps "${up_args[@]}"
 # Force recreate rebuilt services so a previously-stuck container cannot keep
 # serving a stale image ID while :latest already moved on.
+# Prefer scraper-first when both API and scraper rebuild: a mid-search SIGKILL
+# of flight-scraper surfaces as Post … EOF on the API (2026-12-15 ship).
 if [[ ${#build_args[@]} -gt 0 ]]; then
-  docker compose up -d --no-deps --force-recreate "${build_args[@]}"
+  recreate_ordered=()
+  for svc in flight-scraper flyfix-api flyfix-frontend; do
+    for built in "${build_args[@]}"; do
+      if [[ "$built" == "$svc" ]]; then
+        recreate_ordered+=("$svc")
+        break
+      fi
+    done
+  done
+  if [[ ${#recreate_ordered[@]} -gt 0 ]]; then
+    docker compose up -d --no-deps --force-recreate "${recreate_ordered[@]}"
+  fi
 fi
 sleep 3
 if ! docker ps --format '{{.Names}}' | grep -qx flight-scraper \
@@ -254,6 +267,26 @@ if ! docker ps --format '{{.Names}}' | grep -qx flight-scraper \
   || ! docker ps --format '{{.Names}}' | grep -qx flyfix-api; then
   log "Fly-Fix container missing — force recreate trio"
   docker compose up -d --no-deps --force-recreate "${up_args[@]}"
+fi
+
+# Wait until flight-scraper /health answers before stamping rollout — covers
+# crash restart and compose recreate races that otherwise yield EOF chips.
+wait_scraper_health() {
+  local i
+  for i in $(seq 1 30); do
+    if docker exec flight-scraper node -e \
+      "require('http').get('http://127.0.0.1:3099/health',r=>{let d='';r.on('data',c=>d+=c);r.on('end',()=>process.exit(r.statusCode===200&&d.includes('\"ok\"')?0:1))}).on('error',()=>process.exit(1))" \
+      >/dev/null 2>&1; then
+      log "flight-scraper healthy after ${i}s"
+      return 0
+    fi
+    sleep 1
+  done
+  log "WARN: flight-scraper /health not ready after 30s — continuing"
+  return 1
+}
+if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
+  wait_scraper_health || true
 fi
 
 SHA="$(git rev-parse HEAD)"

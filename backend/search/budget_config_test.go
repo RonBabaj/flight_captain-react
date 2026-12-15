@@ -49,6 +49,13 @@ func TestSanitizeProviderErrorForUser(t *testing.T) {
 	if strings.Contains(strings.ToLower(paid), "payment required") {
 		t.Fatalf("should sanitize billing errors: %q", paid)
 	}
+	eof := SanitizeProviderErrorForUser(`multisite scraper request: Post "http://flight-scraper:3099/v1/search": EOF`)
+	if strings.Contains(eof, "EOF") || strings.Contains(eof, "Post ") {
+		t.Fatalf("should sanitize scraper EOF: %q", eof)
+	}
+	if !IsTransientSearchErrMsg(`multisite scraper request: Post "http://flight-scraper:3099/v1/search": EOF`) {
+		t.Fatalf("EOF should be transient")
+	}
 }
 
 func TestExploreBudgetLimits_defaultsWithoutBudget(t *testing.T) {

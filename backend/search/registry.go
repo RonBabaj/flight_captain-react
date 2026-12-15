@@ -417,6 +417,15 @@ func IsTransientSearchErrMsg(errMsg string) bool {
 		strings.Contains(msg, "status 5") {
 		return true
 	}
+	// Scraper container restart / compose recreate during ship.
+	if strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, ": eof") ||
+		strings.HasSuffix(msg, "eof") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "restarting") {
+		return true
+	}
 	// Empty or blipped GF2 leg responses during open-jaw combine — not a true "no flights" outcome.
 	if strings.Contains(msg, "outbound search failed") {
 		return true
@@ -464,6 +473,16 @@ func SanitizeProviderErrorForUser(errMsg string) string {
 	}
 	if strings.Contains(lower, "payment required") {
 		return "Extra flight sources are paused (usage limits). Try again later or use a simpler route."
+	}
+	// Never surface raw Go net/http transport strings (Post "http://…": EOF).
+	if strings.Contains(lower, "multisite scraper request") ||
+		strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "connection reset") ||
+		strings.Contains(lower, ": eof") ||
+		strings.HasSuffix(lower, "eof") ||
+		strings.Contains(lower, "broken pipe") ||
+		(strings.Contains(lower, "post \"") && strings.Contains(lower, "flight-scraper")) {
+		return "Kiwi and World Airfares are restarting. Please try again in a moment."
 	}
 	return errMsg
 }
