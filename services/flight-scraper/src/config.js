@@ -1,6 +1,8 @@
 'use strict';
 
-const DEFAULT_SITES = ['kiwi', 'skyscanner'];
+// Skyscanner CDP scrape is opt-in via FLIGHT_SCRAPER_SITES (PX / cold_chrome cost).
+// World Airfares MCP is auto-appended in scrapeAll when WORLD_AIRFARES_USE_MCP !== '0'.
+const DEFAULT_SITES = ['kiwi'];
 
 function parseSites(raw) {
   if (!raw || !String(raw).trim()) return [...DEFAULT_SITES];

@@ -212,8 +212,9 @@ func NewOtaScraperProvider() *OtaScraperProvider {
 func parseOtaScraperSites(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		// Kiwi + Skyscanner via headed Chrome CDP; Expedia still often bot-walled.
-		return []string{"kiwi", "skyscanner"}
+		// Default: Kiwi MCP (+ World Airfares auto-appended by the scraper when enabled).
+		// Skyscanner CDP is opt-in via FLIGHT_SCRAPER_SITES (PX / cold_chrome / deferral cost).
+		return []string{"kiwi"}
 	}
 	var out []string
 	seen := map[string]bool{}
@@ -226,6 +227,12 @@ func parseOtaScraperSites(raw string) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// worldAirfaresMcpEnabled mirrors the scraper's WORLD_AIRFARES_USE_MCP default-on flag.
+func worldAirfaresMcpEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("WORLD_AIRFARES_USE_MCP"))
+	return v != "0" && !strings.EqualFold(v, "false") && !strings.EqualFold(v, "off")
 }
 
 func (p *OtaScraperProvider) Name() string { return "multisite" }
@@ -241,7 +248,21 @@ func (p *OtaScraperProvider) ConfiguredSites() []string {
 	if p == nil {
 		return nil
 	}
-	return append([]string(nil), p.sites...)
+	out := append([]string(nil), p.sites...)
+	// Health / ops should list WA even though the scraper appends it (not FLIGHT_SCRAPER_SITES).
+	if worldAirfaresMcpEnabled() {
+		hasWA := false
+		for _, s := range out {
+			if s == "worldairfares" {
+				hasWA = true
+				break
+			}
+		}
+		if !hasWA {
+			out = append(out, "worldairfares")
+		}
+	}
+	return out
 }
 
 // Ping checks scraper /health (best-effort).

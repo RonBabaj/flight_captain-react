@@ -205,7 +205,7 @@ function providerChips(stats: ProviderSearchStats[], t: (key: string) => string)
   const chips: ProviderChip[] = [];
   for (const s of stats) {
     // Expand multisite into one chip per OTA — avoids a single merged
-    // "Kiwi + World Airfares + Skyscanner" chip when only one source failed.
+    // "Kiwi + World Airfares" chip when only one source failed.
     if (s.provider === 'multisite' && s.siteStats?.length) {
       for (const site of s.siteStats) {
         chips.push(siteToChip(site, t));
