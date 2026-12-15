@@ -1044,9 +1044,9 @@ const TRANSLATIONS: Record<string, Partial<Record<LanguageCode, string>>> = {
   },
   search_source_failed: { en: 'unavailable', he: 'לא זמין', ru: 'недоступно' },
   search_ota_unavailable: {
-    en: 'Kiwi and Skyscanner did not add prices for this search. You are seeing Google Flights only.',
-    he: 'Kiwi ו-Skyscanner לא הוסיפו מחירים לחיפוש הזה — מוצגות רק תוצאות Google Flights.',
-    ru: 'Kiwi и Skyscanner не вернули цены для этого поиска — показаны только результаты Google Flights.',
+    en: 'Kiwi and World Airfares did not add prices for this search. You are seeing Google Flights only.',
+    he: 'Kiwi ו-World Airfares לא הוסיפו מחירים לחיפוש הזה — מוצגות רק תוצאות Google Flights.',
+    ru: 'Kiwi и World Airfares не вернули цены для этого поиска — показаны только результаты Google Flights.',
   },
   results_loaded_of_total: {
     en: '{loaded} of {total} flights loaded',
@@ -1059,9 +1059,9 @@ const TRANSLATIONS: Record<string, Partial<Record<LanguageCode, string>>> = {
     ru: 'Kiwi + World Airfares',
   },
   search_sources_in_list: {
-    en: 'In this list: Google {gf2} · Kiwi {kiwi} · World Airfares {wa} · Skyscanner {sky}',
-    he: 'ברשימה: Google {gf2} · Kiwi {kiwi} · World Airfares {wa} · Skyscanner {sky}',
-    ru: 'В списке: Google {gf2} · Kiwi {kiwi} · World Airfares {wa} · Skyscanner {sky}',
+    en: 'In this list: Google {gf2} · Kiwi {kiwi} · World Airfares {wa}',
+    he: 'ברשימה: Google {gf2} · Kiwi {kiwi} · World Airfares {wa}',
+    ru: 'В списке: Google {gf2} · Kiwi {kiwi} · World Airfares {wa}',
   },
   source_googleflights2: { en: 'Google Flights', he: 'Google Flights', ru: 'Google Flights' },
   source_kiwi: { en: 'Kiwi', he: 'Kiwi', ru: 'Kiwi' },
