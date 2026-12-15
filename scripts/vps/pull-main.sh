@@ -176,8 +176,10 @@ pull_ghcr_images() {
   log "  api=${FLYFIX_API_IMAGE}"
   log "  frontend=${FLYFIX_FRONTEND_IMAGE}"
   log "  scraper=${FLYFIX_SCRAPER_IMAGE}"
+  # `timeout` execs an external binary — it cannot invoke a bash function like
+  # `_compose`. Call `docker compose` directly so the pull actually runs.
   if ! timeout --signal=TERM "${DOCKER_PULL_TIMEOUT_SEC}s" \
-    _compose pull "${services[@]}"; then
+    docker compose pull "${services[@]}"; then
     log "GHCR pull failed — leaving running containers unchanged"
     return 1
   fi
@@ -209,9 +211,10 @@ local_build_images() {
   local attempt
   for attempt in 1 2; do
     log "local docker compose build attempt ${attempt}/2 under ${BUILD_HOST_LOCK}: ${services[*]}"
+    # Same as GHCR pull: `timeout` cannot exec a bash function.
     if flock "$BUILD_HOST_LOCK" \
       timeout --signal=TERM "${DOCKER_BUILD_TIMEOUT_SEC}s" \
-      _compose_build build "${services[@]}"; then
+      docker compose -f docker-compose.yml -f docker-compose.build.yml build "${services[@]}"; then
       build_ok=1
       break
     fi
