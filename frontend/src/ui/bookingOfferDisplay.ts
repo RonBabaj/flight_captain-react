@@ -46,7 +46,7 @@ export function formatBookingOfferPriceAmount(
   const amount = `${getCurrencySymbol(offer.currency)} ${offer.price.toFixed(0)}`;
   // Airline search-form links reuse the itinerary/session quote — label it so it
   // is not mistaken for a scraped airline checkout fare (badges stay non-comparable).
-  if (offer.priceLabel === 'airline_direct_prefill' && t) {
+  if ((offer.priceLabel === 'airline_direct_prefill' || offer.priceLabel === 'itinerary_handoff') && t) {
     return `${amount} (${t('search_quote_price')})`;
   }
   return amount;
@@ -69,6 +69,8 @@ export function bookingOfferSubtitle(
       return t('partner_listing_price');
     case 'partner_checkout_price':
       return t('partner_checkout_price');
+    case 'itinerary_handoff':
+      return t('itinerary_handoff_hint');
     case 'cheapest_matching_offer':
       return t('cheapest_matching_offer');
     case 'airline_direct_prefill':

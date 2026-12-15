@@ -91,8 +91,25 @@ func flightNumbersEquivalent(a, b string) bool {
 	}
 	ac, an, aok := splitFlightDesignator(a)
 	bc, bn, bok := splitFlightDesignator(b)
+	// Carrier-only tokens (no digits) are incomplete MCP/scraped identity —
+	// treat them as a wildcard for the same IATA carrier.
+	if aok && !bok && ac == NormalizeCarrierCode(b) && !flightNumberHasDigits(b) {
+		return true
+	}
+	if bok && !aok && bc == NormalizeCarrierCode(a) && !flightNumberHasDigits(a) {
+		return true
+	}
 	if !aok || !bok || ac != bc {
 		return false
 	}
 	return strings.TrimLeft(an, "0") == strings.TrimLeft(bn, "0")
+}
+
+func flightNumberHasDigits(s string) bool {
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			return true
+		}
+	}
+	return false
 }

@@ -73,3 +73,38 @@ func TestResultMatchesItinerary_RejectsDifferentFlightNumber(t *testing.T) {
 		t.Fatal("different flight numbers must not match")
 	}
 }
+
+func TestFlightNumbersEquivalent_carrierOnlyWildcard(t *testing.T) {
+	if !flightNumbersEquivalent("IZ211", "IZ") {
+		t.Fatal("carrier-only IZ should match IZ211")
+	}
+	if !flightNumbersEquivalent("IZ", "IZ211") {
+		t.Fatal("IZ should match IZ211")
+	}
+	if flightNumbersEquivalent("IZ211", "IZ212") {
+		t.Fatal("different designators must not match")
+	}
+}
+
+func TestResultMatchesItinerary_IncompleteMCPFlightNumber(t *testing.T) {
+	dep := time.Date(2027, 1, 5, 9, 50, 0, 0, time.UTC)
+	arr := time.Date(2027, 1, 5, 12, 5, 0, 0, time.UTC)
+	want := BuildCanonicalItinerary(ProviderResult{
+		Source: "googleflights2",
+		Legs: []Leg{{Segments: []Segment{{
+			From: "TLV", To: "ATH", DepartureTime: dep, ArrivalTime: arr,
+			MarketingCarrier: "IZ", FlightNumber: "IZ211",
+		}}}},
+	})
+	mcp := ProviderResult{
+		Source: "worldairfares",
+		Legs: []Leg{{Segments: []Segment{{
+			From: "TLV", To: "ATH", DepartureTime: dep, ArrivalTime: arr,
+			MarketingCarrier: "IZ", FlightNumber: "IZ", // airline code only
+		}}}},
+	}
+	AttachCanonicalIdentity(&mcp)
+	if !ResultMatchesItinerary(want, mcp) {
+		t.Fatal("GF2 IZ211 should loosely match MCP IZ-only identity")
+	}
+}

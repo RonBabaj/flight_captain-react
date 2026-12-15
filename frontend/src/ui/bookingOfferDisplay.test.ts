@@ -59,3 +59,11 @@ const t = (key: string) => key;
 }
 
 console.log('bookingOfferDisplay.test.ts: ok');
+
+{
+  const amount = formatBookingOfferPriceAmount(
+    offer({ price: 89, priceLabel: 'itinerary_handoff' }),
+    t,
+  );
+  assert.ok(amount && amount.includes('89') && amount.includes('search_quote_price'));
+}

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1028,23 +1029,48 @@ func sessionBookingResponse(session *SearchSession, option *FlightOption, fp, ra
 			offer.Provider = v
 		}
 	}
-	offer.PriceLabel = "session_booking"
+	fillPublicOfferSearchQuote(offer, session, option, legIndex)
+	label, message := sessionBookingHandoffMeta(rawURL)
+	offer.PriceLabel = label
 	ota := *offer
-	ota.PriceLabel = "cheapest_ota"
 	resp := BookingResolveResponse{
 		Found:                true,
 		Status:               BookingResolveVerified,
 		ItineraryFingerprint: fp,
 		Offer:                &ota,
 		CheapestOta:          &ota,
-		Message:              "Opens the booking page from the site that showed this fare.",
+		Message:              message,
 	}
 	return resp, true
+}
+
+// sessionBookingHandoffMeta labels scrape/MCP deep links honestly: Kiwi /u/ opens a
+// booking cart; World Airfares /r/ opens their itinerary search handoff (not checkout).
+func sessionBookingHandoffMeta(rawURL string) (priceLabel, message string) {
+	u := strings.ToLower(strings.TrimSpace(rawURL))
+	switch {
+	case strings.Contains(u, "mcp.worldairfares.com/r/") || strings.Contains(u, "worldairfares.com/flights/search"):
+		return "itinerary_handoff", "Opens World Airfares with this itinerary selected — confirm the fare before you pay (not a final checkout page)."
+	case strings.Contains(u, "kiwi.com/u/") || (strings.Contains(u, "kiwi.com") && strings.Contains(u, "/booking")):
+		return "partner_checkout_price", "Opens the Kiwi booking page for this itinerary with the search price."
+	default:
+		return "partner_checkout_price", "Opens the booking page from the site that showed this fare."
+	}
 }
 
 func isAirlineOnlyPrefillLabel(label string) bool {
 	switch strings.ToLower(strings.TrimSpace(label)) {
 	case "airline_direct", "airline_direct_prefill":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPartnerHandoffLabel(label string) bool {
+	switch strings.ToLower(strings.TrimSpace(label)) {
+	case "partner_checkout_price", "itinerary_handoff", "cheapest_ota", "cheapest_matching_offer",
+		"google_flights_partner", "best_matching_price", "session_booking":
 		return true
 	default:
 		return false
@@ -1060,10 +1086,39 @@ func normalizePartnerSlotForDual(resp *BookingResolveResponse) {
 		return
 	}
 	cp := *resp.Offer
-	if cp.PriceLabel == "" || cp.PriceLabel == "session_booking" {
-		cp.PriceLabel = "cheapest_ota"
+	if cp.PriceLabel == "" || cp.PriceLabel == "session_booking" || isPartnerHandoffLabel(cp.PriceLabel) {
+		if cp.PriceLabel == "" || cp.PriceLabel == "session_booking" {
+			cp.PriceLabel = "cheapest_ota"
+		}
 	}
 	resp.CheapestOta = &cp
+}
+
+// reclassifyAirlineMasqueradingAsOTA moves airline-domain "partners" (e.g. arkia.co.il
+// returned by GF2) into airlineDirect so dual Book can attach real OTAs beside them.
+func reclassifyAirlineMasqueradingAsOTA(resp *BookingResolveResponse, option *FlightOption, legIndex, segmentIndex int) {
+	if resp == nil || option == nil || resp.CheapestOta == nil {
+		return
+	}
+	carrier := marketingCarrierForScope(option, legIndex, segmentIndex)
+	if carrier == "" {
+		return
+	}
+	if !airlineDomainForCarrier(resp.CheapestOta.Domain, carrier) && !airlineDomainForCarrier(resp.CheapestOta.Provider, carrier) {
+		return
+	}
+	ad := *resp.CheapestOta
+	if isAffiliateTemplateBookingURL(ad.URL) {
+		ad.PriceLabel = "airline_direct_prefill"
+	} else {
+		ad.PriceLabel = "airline_direct"
+	}
+	resp.AirlineDirect = &ad
+	resp.CheapestOta = nil
+	if resp.Offer != nil && sameBookingURL(resp.Offer.URL, ad.URL) {
+		cp := ad
+		resp.Offer = &cp
+	}
 }
 
 // ensureDualBookingCompanion attaches airline-direct (registry prefill, then GF2) whenever we
@@ -1081,6 +1136,7 @@ func ensureDualBookingCompanion(
 	if resp == nil || !resp.Found {
 		return
 	}
+	reclassifyAirlineMasqueradingAsOTA(resp, option, legIndex, segmentIndex)
 	normalizePartnerSlotForDual(resp)
 	if !scopedCarriersUniform(option, legIndex, segmentIndex) {
 		ensureOTACompanionWhenAirlineOnly(ctx, session, option, it, fp, legIndex, segmentIndex, resp)
@@ -1124,12 +1180,34 @@ func ensureOTACompanionWhenAirlineOnly(
 		if resp.Offer != nil && isAirlineOnlyPrefillLabel(resp.Offer.PriceLabel) {
 			cp := *resp.Offer
 			resp.AirlineDirect = &cp
+		} else if resp.Offer != nil && option != nil {
+			// GF2 sometimes returns the airline domain as the only "partner" — reclassify.
+			carrier := marketingCarrierForScope(option, legIndex, segmentIndex)
+			if airlineDomainForCarrier(resp.Offer.Domain, carrier) || airlineDomainForCarrier(resp.Offer.Provider, carrier) {
+				cp := *resp.Offer
+				if isAffiliateTemplateBookingURL(cp.URL) {
+					cp.PriceLabel = "airline_direct_prefill"
+				} else {
+					cp.PriceLabel = "airline_direct"
+				}
+				resp.AirlineDirect = &cp
+				resp.Offer = &cp
+			} else {
+				return
+			}
 		} else {
 			return
 		}
 	}
 	airlineURL := resp.AirlineDirect.URL
 	normalize := bookingMatchPriceNormalizer()
+
+	// Same itinerary booked via another source (Kiwi / World Airfares) is attached at
+	// merge time as SellerOptions — prefer those deep links over rematching GF2.
+	if attachSellerOptionOTAs(option, resp, airlineURL, session, legIndex) {
+		applyAirlinePrefillPricing(resp, session, option, legIndex)
+		return
+	}
 
 	// Prefer the scrape-attached booking-stage handoff (Skyscanner transport_deeplink,
 	// Kiwi /booking, Trip.com, …) over airline search prefills. For true multi-carrier
@@ -1176,6 +1254,110 @@ func ensureOTACompanionWhenAirlineOnly(
 	resp.Offer = pub
 	resp.Message = "Compare the partner price with booking on the airline site."
 	applyAirlinePrefillPricing(resp, session, option, legIndex)
+}
+
+// attachSellerOptionOTAs promotes cross-source booking URLs (from codeshare/source merge)
+// into cheapestOta + alternatives so airline-only GF2 rows still show top OTAs.
+func attachSellerOptionOTAs(
+	option *FlightOption,
+	resp *BookingResolveResponse,
+	airlineURL string,
+	session *SearchSession,
+	legIndex int,
+) bool {
+	if option == nil || resp == nil || len(option.SellerOptions) == 0 {
+		return false
+	}
+	type cand struct {
+		offer PublicBookingOffer
+		price float64
+	}
+	var cands []cand
+	for _, s := range option.SellerOptions {
+		u := strings.TrimSpace(s.BookingURL)
+		if u == "" || sameBookingURL(u, airlineURL) {
+			continue
+		}
+		if err := bookingmatch.ValidateBookingURL(u); err != nil {
+			continue
+		}
+		if search.IsMetaSearchAggregatorURL(u) {
+			continue
+		}
+		carrier := marketingCarrierForScope(option, legIndex, -1)
+		host := providerDomainFromURL(u)
+		if airlineDomainForCarrier(host, carrier) {
+			continue
+		}
+		label, _ := sessionBookingHandoffMeta(u)
+		provider := strings.TrimSpace(s.VendorName)
+		if provider == "" {
+			provider = strings.TrimSpace(s.Provider)
+		}
+		if provider == "" {
+			provider = host
+		}
+		offer := PublicBookingOffer{
+			Provider:        provider,
+			Domain:          host,
+			URL:             u,
+			URLType:         string(bookingmatch.URLTypeExactBooking),
+			MatchConfidence: 90,
+			PriceLabel:      label,
+			CheckedAt:       time.Now().UTC().Format(time.RFC3339),
+		}
+		if s.Price.Amount > 0 {
+			p := s.Price.Amount
+			offer.Price = &p
+			offer.Currency = s.Price.Currency
+		}
+		fillPublicOfferSearchQuote(&offer, session, option, legIndex)
+		price := 0.0
+		if offer.Price != nil {
+			price = *offer.Price
+		}
+		cands = append(cands, cand{offer: offer, price: price})
+	}
+	if len(cands) == 0 {
+		return false
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		if a.price > 0 && b.price > 0 && a.price != b.price {
+			return a.price < b.price
+		}
+		if (a.price > 0) != (b.price > 0) {
+			return a.price > 0
+		}
+		return strings.ToLower(a.offer.Provider) < strings.ToLower(b.offer.Provider)
+	})
+	best := cands[0].offer
+	resp.CheapestOta = &best
+	resp.Offer = &best
+	resp.Message = "Compare third-party booking options with the airline site."
+	if len(cands) > 1 {
+		limit := 2
+		if len(cands)-1 < limit {
+			limit = len(cands) - 1
+		}
+		alts := make([]PublicBookingAlternative, 0, limit)
+		for _, c := range cands[1 : 1+limit] {
+			alt := PublicBookingAlternative{
+				Provider: c.offer.Provider,
+				Domain:   c.offer.Domain,
+				URL:      c.offer.URL,
+				Currency: c.offer.Currency,
+			}
+			if c.offer.Price != nil {
+				p := *c.offer.Price
+				alt.Price = &p
+			}
+			alts = append(alts, alt)
+		}
+		resp.Alternatives = alts
+	}
+	resp.CandidatesConsidered = dualBookingOptionCount(*resp) + len(option.SellerOptions)
+	return true
 }
 
 // supplementAirlineDirectFromGF2 fills airlineDirect when a scrape session already has
