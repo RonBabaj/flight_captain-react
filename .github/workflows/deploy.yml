@@ -1,19 +1,19 @@
 # pragma: allowlist secret
-# Ship to the Ubuntu VPS when main advances.
+
+# Build Fly-Fix images in GitHub Actions, push to GHCR, then pull+recreate on
+# the VPS. The VPS does not compile Go / npm / Playwright on the shared dockerd
+# (also used by apartment-monitor).
 #
-# Inbound SSH from GitHub-hosted runners to this VPS often hits dial-tcp :22
-# connect timeouts (path drops before sshd). fail2ban/ufw/sshd are fine; Cursor
-# and manual SSH work. Shipping is therefore pull-based on the VPS
-# (scripts/vps/pull-main.sh via flyfix-pull-main.timer). This workflow waits
-# until a live gitSha equals github.sha OR is a descendant of it (newer main
-# already pulled — superseded ships must go green, not red).
+# Flow:
+#   1) build matrix — buildx + GHA layer cache → ghcr.io/<owner>/<repo>-<service>
+#      tagged :<sha> and :latest (lowercase names)
+#   2) ship — SSH: git fetch SHA, docker login ghcr.io via stdin (token never
+#      on argv), scripts/vps/pull-main.sh pulls + recreates only Fly-Fix services
+#   3) confirm — public health / SSH git-sha (covers flaky dial-tcp :22)
 #
-# Confirmation sources (any one is enough):
-#   1) Public health URLs (api.fly-fix.com/health, /api/health, fly-fix.com)
-#   2) Best-effort SSH read of /var/lib/flight-scraper/git-sha
-#
-# Optional SSH also nudges pull-main when the path is open.
-# Requires secrets: VPS_HOST, VPS_USER, VPS_SSH_KEY (SSH optional).
+# Secrets unchanged: VPS_HOST, VPS_USER, VPS_SSH_KEY.
+# Auth for GHCR push/pull: GITHUB_TOKEN (packages: write / read). No long-lived
+# GHCR secret.
 
 name: Ship to VPS
 
@@ -29,10 +29,68 @@ concurrency:
   # still covers races where an older wait already passed the cancel window.
   cancel-in-progress: true
 
-jobs:
-  ship:
-    runs-on: ubuntu-latest
+env:
+  REGISTRY: ghcr.io
 
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: flyfix-api
+            context: ./backend
+          - service: flyfix-frontend
+            context: ./frontend
+          - service: flight-scraper
+            context: ./services/flight-scraper
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set lowercase image name
+        id: image
+        run: |
+          set -euo pipefail
+          # GHCR requires lowercase owner/repo; one image per service.
+          repo_lc="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          image="${REGISTRY}/${repo_lc}-${{ matrix.service }}"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          echo "Building ${image}:${GITHUB_SHA} and :latest"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: true
+          tags: |
+            ${{ steps.image.outputs.image }}:${{ github.sha }}
+            ${{ steps.image.outputs.image }}:latest
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  ship:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -40,20 +98,45 @@ jobs:
           # Enough history for local merge-base fallback if compare API fails.
           fetch-depth: 0
 
-      - name: Best-effort SSH nudge (pull-main + timer)
-        id: ssh1
+      - name: Resolve image tags
+        id: images
+        run: |
+          set -euo pipefail
+          repo_lc="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          prefix="${REGISTRY}/${repo_lc}"
+          echo "api=${prefix}-flyfix-api:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "frontend=${prefix}-flyfix-frontend:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "scraper=${prefix}-flight-scraper:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Ship over SSH (GHCR pull + recreate Fly-Fix only)
+        id: ssh_ship
+        continue-on-error: true
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          FLYFIX_API_IMAGE: ${{ steps.images.outputs.api }}
+          FLYFIX_FRONTEND_IMAGE: ${{ steps.images.outputs.frontend }}
+          FLYFIX_SCRAPER_IMAGE: ${{ steps.images.outputs.scraper }}
+          FLYFIX_USE_GHCR: "1"
+        run: |
+          set -euo pipefail
+          chmod +x scripts/gha_vps_ship.sh scripts/vps/pull-main.sh
+          ./scripts/gha_vps_ship.sh
+
+      - name: Best-effort timer nudge (SSH fallback when ship step failed)
+        if: steps.ssh_ship.outcome != 'success'
         continue-on-error: true
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          # Connection dial timeout — GA→VPS :22 is flaky; keep short so we
-          # fall through to the timer + health/SSH verify loop quickly.
           timeout: 120s
-          # The nudge only arms the timer and kicks the oneshot. The rebuild
-          # itself runs under systemd. A synchronous pull-main here blocked
-          # this step for the whole npm+docker build (40m+ under load).
           command_timeout: 3m
           script: |
             set -euo pipefail
@@ -61,14 +144,10 @@ jobs:
             if [[ -x scripts/vps/install-pull-main-timer.sh ]]; then
               sudo scripts/vps/install-pull-main-timer.sh || true
             fi
-            # Ensure the pull-based timer is armed even when this SSH path
-            # cannot finish a full ship (dial success but slow build).
             systemctl is-active flyfix-pull-main.timer >/dev/null 2>&1 \
               || sudo systemctl start flyfix-pull-main.timer || true
-            # Kick the oneshot without waiting. If a rollout already holds
-            # pull-main.lock, the new one exits immediately.
             sudo systemctl start --no-block flyfix-pull-main.service || true
-            echo "nudge armed; rebuild continues under systemd"
+            echo "nudge armed; timer may pull :latest if the host can auth to GHCR"
 
       - name: Wait for VPS pull (health + SSH fallback)
         env:
@@ -78,9 +157,11 @@ jobs:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_SHIP_OK: ${{ steps.ssh_ship.outcome }}
         run: |
           set -euo pipefail
           echo "Expecting gitSha=$EXPECT_SHA (or a descendant already live on the VPS)"
+          echo "ssh_ship outcome=${SSH_SHIP_OK}"
 
           KEY_FILE=""
           cleanup() {
@@ -131,7 +212,7 @@ jobs:
           fetch_ssh_gitshas() {
             # Logs to stderr; prints unique SHAs (one per line) on stdout.
             # Emits both the stamped git-sha file AND repo HEAD — stamp can lag
-            # behind a finished git pull while npm/docker is still running.
+            # behind a finished git pull while image pull is still running.
             if [[ -z "${KEY_FILE}" ]]; then
               return 1
             fi
@@ -168,17 +249,23 @@ jobs:
             "https://api.fly-fix.com/api/health"
           )
 
-          for i in $(seq 1 90); do
+          # Shorter wait when SSH ship already reported ok.
+          max_loops=90
+          if [[ "${SSH_SHIP_OK}" == "success" ]]; then
+            max_loops=30
+          fi
+
+          for i in $(seq 1 "$max_loops"); do
             candidates=()
-            echo "[$i/90] probing public health…"
+            echo "[$i/$max_loops] probing public health…"
             for url in "${URLS[@]}"; do
               if got="$(fetch_public_gitsha "$url")"; then
-                echo "[$i/90] health gitSha=$got via $url"
+                echo "[$i/$max_loops] health gitSha=$got via $url"
                 candidates+=("$got")
               fi
             done
 
-            echo "[$i/90] trying SSH git-sha fallback (stamp + HEAD)"
+            echo "[$i/$max_loops] trying SSH git-sha fallback (stamp + HEAD)"
             if ssh_lines="$(fetch_ssh_gitshas)"; then
               while IFS= read -r line; do
                 [[ -n "$line" ]] && candidates+=("$line")
@@ -186,12 +273,12 @@ jobs:
             fi
 
             if [[ "${#candidates[@]}" -eq 0 ]]; then
-              echo "[$i/90] health gitSha=<none>"
+              echo "[$i/$max_loops] health gitSha=<none>"
             fi
 
             confirmed=0
             for got in "${candidates[@]}"; do
-              echo "[$i/90] check candidate gitSha=$got"
+              echo "[$i/$max_loops] check candidate gitSha=$got"
               if python3 scripts/ci/sha_covers_expect.py "$EXPECT_SHA" "$got" "$GH_REPO"; then
                 echo "VPS ship confirmed (live covers $EXPECT_SHA via $got)"
                 confirmed=1
@@ -205,6 +292,7 @@ jobs:
           done
 
           echo "Timed out waiting for VPS pull."
-          echo "Ensure flyfix-pull-main.timer is installed/active on the VPS,"
+          echo "Ensure GHCR packages are readable by this repo's Actions token,"
+          echo "flyfix-pull-main.timer is installed/active on the VPS,"
           echo "and that GA can reach api.fly-fix.com OR SSH to read git-sha."
           exit 1

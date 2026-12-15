@@ -1,9 +1,22 @@
+# Production images are built in GitHub Actions and pulled from GHCR (see
+# docs/vps-ship.md). On the VPS after git sync:
+#   FLYFIX_API_IMAGE=ghcr.io/ronbabaj/flight_captain-react-flyfix-api:<sha> \
+#   FLYFIX_FRONTEND_IMAGE=ghcr.io/ronbabaj/flight_captain-react-flyfix-frontend:<sha> \
+#   FLYFIX_SCRAPER_IMAGE=ghcr.io/ronbabaj/flight_captain-react-flight-scraper:<sha> \
+#     docker compose pull flight-scraper flyfix-api flyfix-frontend
+#   … then up -d --no-build --force-recreate for those services only.
+#
+# Local / emergency build (no GHCR):
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml \
+#     up -d --build --remove-orphans flight-scraper flyfix-api flyfix-frontend
+
 services:
 
   flight-scraper:
     container_name: flight-scraper
-    build:
-      context: ./services/flight-scraper
+    # Default: GHCR image published by GitHub Actions (sha or :latest).
+    # Local rebuild: use docker-compose.build.yml.
+    image: ${FLYFIX_SCRAPER_IMAGE:-ghcr.io/ronbabaj/flight_captain-react-flight-scraper:latest}
     restart: unless-stopped
     env_file:
       - ./backend/.env
@@ -92,8 +105,7 @@ services:
 
   flyfix-api:
     container_name: flyfix-api
-    build:
-      context: ./backend
+    image: ${FLYFIX_API_IMAGE:-ghcr.io/ronbabaj/flight_captain-react-flyfix-api:latest}
     restart: unless-stopped
     env_file:
       - ./backend/.env
@@ -118,8 +130,7 @@ services:
 
   flyfix-frontend:
     container_name: flyfix-frontend
-    build:
-      context: ./frontend
+    image: ${FLYFIX_FRONTEND_IMAGE:-ghcr.io/ronbabaj/flight_captain-react-flyfix-frontend:latest}
     restart: unless-stopped
     networks:
       - proxy

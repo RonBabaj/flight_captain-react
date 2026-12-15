@@ -216,13 +216,13 @@ Sticky ops guide: [`scripts/vps/STICKY_FLIGHT_CHROME.md`](../scripts/vps/STICKY_
 | Workflow | Trigger | Role |
 |----------|---------|------|
 | `.github/workflows/ci.yml` | push/PR to `main` | Go `search` tests; frontend phrase/hooks checks; verify scripts |
-| GitHub Actions **Ship to VPS** (YAML under `.github/workflows/`) | push to `main` (+ `workflow_dispatch`) | SSH to VPS: `git reset --hard origin/main`, frontend `npm ci` + `expo export`, ensure Flight Chrome/watchdog, `docker compose build && up`, warm scrape, ensure edge proxy |
+| GitHub Actions **Ship to VPS** (YAML under `.github/workflows/`) | push to `main` (+ `workflow_dispatch`) | Build/push `ghcr.io/ronbabaj/flight_captain-react-{flyfix-api,flyfix-frontend,flight-scraper}:<sha>` (and `:latest`) with buildx + GHA cache; SSH: `docker login` via stdin, `compose pull` + `up --no-build` for Fly-Fix only, ensure Flight Chrome/watchdog, warm scrape, ensure edge proxy (see `docs/vps-ship.md`) |
 
-GitHub Actions secrets (names): `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`.
+GitHub Actions secrets (names): `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`. GHCR uses `GITHUB_TOKEN` (`packages: write`); no long-lived GHCR secret.
 
-Concurrency group serializes rollouts (`cancel-in-progress: false`). Up to 4 SSH retries with backoff.
+Concurrency group serializes rollouts (`cancel-in-progress: true`). SSH ship retries with backoff; health `gitSha` wait remains as confirmation.
 
-**Note:** merging to `main` triggers a live VPS compose rebuild. Host Flight Chrome is skip-if-up / not wiped by routine rollouts; post-restart Sky quarantine still applies if Chrome does recycle. Optional host `scripts/vps/pull-main.sh` timer can sync `main` without GitHub Actions SSH (#317).
+**Note:** merging to `main` triggers a GHCR build + VPS pull (not an on-VPS `docker build`). Host Flight Chrome is skip-if-up / not wiped by routine rollouts; post-restart Sky quarantine still applies if Chrome does recycle. Host `scripts/vps/pull-main.sh` timer still syncs `main`; emergency local builds use `docker-compose.build.yml` under `/var/lock/vps-docker-build.lock`.
 
 ---
 
