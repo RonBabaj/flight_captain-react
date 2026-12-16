@@ -36,6 +36,9 @@ Each image is tagged `:<commit-sha>` and `:latest` (names lowercased).
 
 Rollout flock: `/var/lock/flyfix-pull-main.lock` (shared by root timer and the
 SSH ship user). Do not use a root-owned lock under `/var/lib/flight-scraper`.
+Open an existing lock without `O_CREAT` (`exec 9<`). Ubuntu
+`fs.protected_regular=2` rejects bash `>` / `<>` on a `/var/lock` file owned by
+the other ship user, even when the mode is `0666`.
 State stamps (`git-sha`, `rollout-sha`) are rewritten with shared mode so both
 users can update them. Before `compose up`, pull-main waits for other stacks'
 compose pull/up (without interrupting them) so Fly-Fix containers are not left

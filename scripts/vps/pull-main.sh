@@ -17,6 +17,13 @@ STATE_DIR="${FLIGHT_SCRAPER_STATE_DIR:-/var/lib/flight-scraper}"
 # under STATE_DIR often ends up root-owned 0644 and then that user cannot open
 # it (Permission denied). /var/lock is sticky+world-writable; widen mode after
 # create so the other user can flock next time.
+#
+# Ubuntu 24.04 sets fs.protected_regular=2. That rejects O_CREAT opens of an
+# existing regular file in a sticky world-writable directory when the opener
+# does not own the file and the file owner is not the directory owner. Bash
+# `>`, `>>`, and `<>` all pass O_CREAT, so the root timer failed with
+# "Permission denied" on a 0666 lock created by the SSH ship user. Open an
+# existing lock without O_CREAT (`exec 9<`) so flock still works for both users.
 LOCK_FILE="${VPS_PULL_MAIN_LOCK:-/var/lock/flyfix-pull-main.lock}"
 ROLLOUT_SHA_FILE="${STATE_DIR}/rollout-sha"
 LOG_TAG="pull-main"
@@ -229,14 +236,30 @@ local_build_images() {
 }
 
 mkdir -p "$STATE_DIR"
-# If a previous root timer left an unwritable lock, reclaim it so GHA ship can proceed.
-if [[ -e "$LOCK_FILE" && ! -w "$LOCK_FILE" ]]; then
-  if command -v sudo >/dev/null 2>&1; then
-    sudo -n chmod a+rw "$LOCK_FILE" 2>/dev/null || sudo -n rm -f "$LOCK_FILE" 2>/dev/null || true
+
+# Open the shared rollout lock for flock. Create it world-writable when missing
+# (O_CREAT on a new name is allowed). Never reopen an existing lock with O_CREAT.
+open_rollout_lock() {
+  local path="$1"
+  if [[ ! -e "$path" ]]; then
+    if ! (umask 000; : >"$path") 2>/dev/null; then
+      if command -v sudo >/dev/null 2>&1; then
+        sudo -n touch "$path" 2>/dev/null || true
+      fi
+    fi
   fi
+  if [[ -e "$path" ]]; then
+    chmod a+rw "$path" 2>/dev/null || sudo -n chmod a+rw "$path" 2>/dev/null || true
+  fi
+  # Read-only open: bash `exec 9<` does not pass O_CREAT. flock works on this fd.
+  exec 9<"$path"
+}
+
+if ! open_rollout_lock "$LOCK_FILE"; then
+  log "error: cannot open $LOCK_FILE for flock"
+  exit 1
 fi
-exec 9>"$LOCK_FILE"
-chmod a+rw "$LOCK_FILE" 2>/dev/null || true
+chmod a+rw "$LOCK_FILE" 2>/dev/null || sudo -n chmod a+rw "$LOCK_FILE" 2>/dev/null || true
 if ! flock -n 9; then
   log "another rollout running — skip"
   exit 0
