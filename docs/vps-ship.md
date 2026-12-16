@@ -86,6 +86,11 @@ queues against apartment-monitor local builds on the same dockerd.
   will **not** tear down containers when `:latest` cannot be pulled; use the
   emergency local-build commands above, or re-run the Actions ship so SSH
   can `docker login` with a fresh token.
+- Ship SSH needs inbound TCP/22 from the GitHub-hosted runner. If every
+  `ssh` attempt times out, the VPS keeps the previous on-disk
+  `scripts/vps/pull-main.sh` and `flyfix-pull-main.timer` cannot pick up a
+  lock-open fix until a later ship (or git sync) lands. Confirm the runner
+  IP appears in `journalctl -u ssh` before treating the merge as live.
 
 ## Unchanged on the VPS
 
