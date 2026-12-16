@@ -99,6 +99,12 @@ def test_vps_scripts_login_via_stdin_and_pull_without_build() -> None:
     assert "--no-build" in pull
     assert "vps-docker-build.lock" in pull
     assert "/var/lock/flyfix-pull-main.lock" in pull
+    # bash `>` / `<>` pass O_CREAT; fs.protected_regular=2 then EACCES for the
+    # root timer when the SSH ship user owns the /var/lock file.
+    assert 'exec 9>"$LOCK_FILE"' not in pull
+    assert 'exec 9<>"$LOCK_FILE"' not in pull
+    assert 'exec 9<"$path"' in pull or 'exec 9<"$LOCK_FILE"' in pull
+    assert "open_rollout_lock" in pull
     assert "write_state_file" in pull
     assert "wait_for_quiet_dockerd" in pull
     assert "flyfix_containers_running" in pull
