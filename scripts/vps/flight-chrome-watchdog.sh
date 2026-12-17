@@ -17,7 +17,7 @@ STATE_DIR="${FLIGHT_SCRAPER_STATE_DIR:-/var/lib/flight-scraper}"
 HEAL_REQUEST="${FLIGHT_CDP_HEAL_REQUEST:-${STATE_DIR}/cdp-heal-request}"
 HANG_STREAK_FILE="${FLIGHT_CDP_HANG_STREAK:-${STATE_DIR}/cdp-hang-streak}"
 BUSY_FLAG="${FLIGHT_SEARCH_BUSY_FLAG:-${STATE_DIR}/search-busy}"
-INTERVAL="${FLIGHT_CHROME_WATCHDOG_INTERVAL:-30}"
+INTERVAL="${FLIGHT_CHROME_WATCHDOG_INTERVAL:-180}"
 HEAL_COOLDOWN_S="${FLIGHT_CHROME_WATCHDOG_HEAL_COOLDOWN_S:-120}"
 # After N consecutive connect_hang heals while HTTP still answers, force-kill
 # Chrome (Playwright hung after WS open — soft gateway heal is not enough).

@@ -38,7 +38,10 @@ services:
       WORLD_AIRFARES_MCP_TIMEOUT_MS: ${WORLD_AIRFARES_MCP_TIMEOUT_MS:-90000}
       WORLD_AIRFARES_MCP_MIN_INTERVAL_MS: ${WORLD_AIRFARES_MCP_MIN_INTERVAL_MS:-750}
       # Warm loop + sticky headed Chrome (FB-monitor style). Leave FRESH_TAB=0 in prod.
-      SCRAPER_WARM_ON_START: ${SCRAPER_WARM_ON_START:-1}
+      # Production CPU cut: warm loop stays off. Default search is GF2 + Kiwi MCP + World Airfares MCP.
+      SCRAPER_WARM_ON_START: "0"
+      # Sky is not a live source. 0 disables the 30s Sky home keepalive tick.
+      SCRAPER_SKY_HOME_KEEPALIVE_MS: "0"
       # Kiwi-only background warm by default — Sky deep-links while idle re-trigger PerimeterX.
       SCRAPER_WARM_LOOP_SKY: ${SCRAPER_WARM_LOOP_SKY:-0}
       SCRAPER_WARM_SKY_ON_START: ${SCRAPER_WARM_SKY_ON_START:-0}
@@ -72,7 +75,8 @@ services:
       SCRAPER_PX_HOLD_MS: ${SCRAPER_PX_HOLD_MS:-7200}
       # Host-side X11 Δt replay of Ron's gold Hold (scripts/vps/px-x11-hold-replay*.py/sh).
       # Default OFF. Never enables CDP mouse. Watcher on :99 reads this from root/.env.
-      SCRAPER_PX_X11_REPLAY: ${SCRAPER_PX_X11_REPLAY:-0}
+      # Pin 0 so a host .env value of 1 cannot re-arm the retired Sky replay path.
+      SCRAPER_PX_X11_REPLAY: "0"
       SCRAPER_PX_X11_REPLAY_KILL: ${SCRAPER_PX_X11_REPLAY_KILL:-0}
       # Rolling rate limits (host watcher + replay script). Legacy DAILY_CAP → ceiling if CEILING unset.
       SCRAPER_PX_X11_REPLAY_WINDOW_S: ${SCRAPER_PX_X11_REPLAY_WINDOW_S:-1800}

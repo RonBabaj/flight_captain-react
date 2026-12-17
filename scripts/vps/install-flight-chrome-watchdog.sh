@@ -38,7 +38,7 @@ ConditionPathExists=$APP_ROOT/scripts/vps/ensure-flight-chrome.sh
 [Service]
 Type=simple
 Environment=APP_ROOT=$APP_ROOT
-Environment=FLIGHT_CHROME_WATCHDOG_INTERVAL=30
+Environment=FLIGHT_CHROME_WATCHDOG_INTERVAL=180
 Environment=FLIGHT_CHROME_WATCHDOG_HEAL_COOLDOWN_S=120
 Environment=FLIGHT_CHROME_WATCHDOG_RECYCLE_S=0
 Environment=FLIGHT_CHROME_WATCHDOG_START_GRACE_S=20

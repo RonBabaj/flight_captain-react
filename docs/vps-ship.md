@@ -26,8 +26,12 @@ Each image is tagged `:<commit-sha>` and `:latest` (names lowercased).
    - `scripts/vps/pull-main.sh` with `FORCE_ROLLOUT=1` / `SKIP_GIT_SYNC=1` →
      `compose pull` then `up -d --no-build --force-recreate` for **only**
      `flight-scraper`, `flyfix-api`, `flyfix-frontend`
-   - existing heal/setup: Flight Chrome skip-if-up, watchdog install, scraper
-     warm, PX hold watch, edge proxy ensure
+   - existing heal/setup: Flight Chrome skip-if-up, watchdog install (healthy
+     probe every 180s, heal-on-failure, recycle stays 0), scraper CPU-cut env
+     (`SCRAPER_WARM_ON_START=0`, `SCRAPER_SKY_HOME_KEEPALIVE_MS=0`,
+     `SCRAPER_PX_X11_REPLAY=0`), `flyfix-pull-main.timer` every 12 minutes,
+     edge proxy ensure. The already-current pull-main path does not restart
+     the X11 Hold watcher.
    - status/log under `/var/lib/flight-scraper/gha-ship.*`
 3. **confirm** — public health `gitSha` (and SSH stamp fallback) **plus** SSH
    inspect that `flyfix-api` / `flyfix-frontend` / `flight-scraper` are running
@@ -94,8 +98,9 @@ queues against apartment-monitor local builds on the same dockerd.
 
 ## Unchanged on the VPS
 
-- `backend/.env`, compose env, volumes (`backend-data`, `/var/lib/flight-scraper`)
+- `backend/.env` secrets and other keys, volumes (`backend-data`, `/var/lib/flight-scraper`)
 - healthchecks, exposed ports, `proxy` network
-- Flight Chrome profile / skip-if-up / watchdog
-- PX X11 hold watch, edge/nginx proxy ensure
+- Flight Chrome profile / skip-if-up / watchdog daemon (interval 180s)
+- edge/nginx proxy ensure
+- pull-main writes only the three CPU-cut keys above to `backend/.env` and root `.env`
 - apartment-monitor stack and CDP helpers
