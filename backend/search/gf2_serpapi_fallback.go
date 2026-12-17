@@ -304,7 +304,27 @@ func firstSerpAPIBookingToken(items []map[string]interface{}) string {
 	return ""
 }
 
-// trySerpAPIFallback runs after RapidAPI returns no usable results.
+// serpAPIAfterTransientRapidAPI runs the existing SerpAPI fallback after a RapidAPI
+// timeout or other transient search error. recovered is true only when SerpAPI
+// returned usable results. A failed or empty fallback leaves the original error
+// for the caller. Non-transient errors do not call SerpAPI.
+func (p *GoogleFlights2Provider) serpAPIAfterTransientRapidAPI(ctx context.Context, req SearchRequest, rapidErr error) ([]ProviderResult, bool) {
+	if rapidErr == nil || !isTransientGF2SearchErr(rapidErr) {
+		return nil, false
+	}
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	log.Printf("[GF2] RapidAPI failed; trying SerpAPI google_flights fallback route=%s→%s err=%v", req.Origin, req.Destination, rapidErr)
+	fb, fbErr := p.trySerpAPIFallback(ctx, req)
+	if fbErr == nil && len(fb) > 0 {
+		return fb, true
+	}
+	return nil, false
+}
+
+// trySerpAPIFallback runs after RapidAPI returns no usable results, including
+// after a transient RapidAPI failure when the caller asks for that fallback.
 func (p *GoogleFlights2Provider) trySerpAPIFallback(ctx context.Context, req SearchRequest) ([]ProviderResult, error) {
 	if !gf2SerpAPIFallbackEnabled() {
 		return nil, nil
@@ -315,7 +335,7 @@ func (p *GoogleFlights2Provider) trySerpAPIFallback(ctx context.Context, req Sea
 		return nil, err
 	}
 	if len(fb) > 0 {
-		log.Printf("[GF2] RapidAPI empty; SerpAPI google_flights recovered %d results route=%s→%s",
+		log.Printf("[GF2] SerpAPI google_flights recovered %d results route=%s→%s",
 			len(fb), req.Origin, req.Destination)
 	}
 	return fb, nil

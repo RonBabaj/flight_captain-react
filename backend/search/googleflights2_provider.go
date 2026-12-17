@@ -342,8 +342,15 @@ func (p *GoogleFlights2Provider) Search(ctx context.Context, req SearchRequest) 
 			}
 		}
 		if err != nil {
-			errLog = err.Error()
-			return nil, err
+			// A RapidAPI timeout must not end the search before SerpAPI. Empty-result
+			// fallback below still runs when RapidAPI answered with no usable rows.
+			fb, recovered := p.serpAPIAfterTransientRapidAPI(ctx, req, err)
+			if !recovered {
+				errLog = err.Error()
+				return nil, err
+			}
+			results = fb
+			err = nil
 		}
 		// RapidAPI Success+empty (or filtered incomplete RT) → SerpAPI google_flights page data.
 		if len(results) == 0 {
@@ -367,10 +374,13 @@ func (p *GoogleFlights2Provider) Search(ctx context.Context, req SearchRequest) 
 
 	results, err := p.doSearch(ctx, req)
 	if err != nil {
-		errLog = err.Error()
-		return nil, err
-	}
-	if len(results) == 0 {
+		fb, recovered := p.serpAPIAfterTransientRapidAPI(ctx, req, err)
+		if !recovered {
+			errLog = err.Error()
+			return nil, err
+		}
+		results = fb
+	} else if len(results) == 0 {
 		if fb, fbErr := p.trySerpAPIFallback(ctx, req); fbErr == nil && len(fb) > 0 {
 			results = fb
 		}
@@ -573,9 +583,12 @@ func (p *GoogleFlights2Provider) searchLegCached(ctx context.Context, req Search
 	}
 	res, err := p.doSearch(ctx, req)
 	if err != nil {
-		return nil, err
-	}
-	if len(res) == 0 {
+		fb, recovered := p.serpAPIAfterTransientRapidAPI(ctx, req, err)
+		if !recovered {
+			return nil, err
+		}
+		res = fb
+	} else if len(res) == 0 {
 		if fb, fbErr := p.trySerpAPIFallback(ctx, req); fbErr == nil && len(fb) > 0 {
 			res = fb
 		}

@@ -191,6 +191,179 @@ func TestSearchSerpAPIGoogleFlights_RoundTripWithToken(t *testing.T) {
 	}
 }
 
+func serpAPIOneWayBody() []byte {
+	body, _ := json.Marshal(map[string]interface{}{
+		"best_flights": []map[string]interface{}{
+			{
+				"price": 199,
+				"flights": []map[string]interface{}{
+					{
+						"departure_airport": map[string]interface{}{"id": "TLV", "time": "2027-06-10 08:00"},
+						"arrival_airport":   map[string]interface{}{"id": "MAD", "time": "2027-06-10 12:30"},
+						"duration":          270,
+						"airline":           "IB",
+						"flight_number":     "IB 1",
+					},
+				},
+			},
+		},
+	})
+	return body
+}
+
+func serpFallbackProvider(t *testing.T, rapid func(*http.Request) (*http.Response, error), serpCalls *int) *GoogleFlights2Provider {
+	t.Helper()
+	return &GoogleFlights2Provider{
+		apiKey: "test",
+		host:   "google-flights2.p.rapidapi.com",
+		path:   "/api/v1/searchFlights",
+		client: &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Query().Get("engine") == "google_flights" || strings.Contains(req.URL.Host, "serpapi.com") {
+					if serpCalls != nil {
+						*serpCalls++
+					}
+					rec := httptest.NewRecorder()
+					rec.Header().Set("Content-Type", "application/json")
+					if req.URL.Query().Get("departure_token") != "" {
+						_, _ = rec.Write([]byte(`{"best_flights":[{"price":450,"booking_token":"book-ret-1","flights":[{"departure_airport":{"id":"MAD","time":"2027-06-17 12:00"},"arrival_airport":{"id":"TLV","time":"2027-06-17 18:30"},"duration":330,"airline":"IB","flight_number":"IB 2"}]}]}`))
+						return rec.Result(), nil
+					}
+					if req.URL.Query().Get("type") == "1" {
+						_, _ = rec.Write([]byte(`{"best_flights":[{"price":450,"type":"Round trip","departure_token":"dep-tok-1","flights":[{"departure_airport":{"id":"TLV","time":"2027-06-10 08:00"},"arrival_airport":{"id":"MAD","time":"2027-06-10 12:30"},"duration":270,"airline":"IB","flight_number":"IB 1"}]}]}`))
+						return rec.Result(), nil
+					}
+					_, _ = rec.Write(serpAPIOneWayBody())
+					return rec.Result(), nil
+				}
+				return rapid(req)
+			}),
+		},
+		cache: newGF2Cache(time.Minute),
+	}
+}
+
+func deadlineRapid(*http.Request) (*http.Response, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestSearch_oneWayRapidAPITimeoutFallsBackToSerpAPI(t *testing.T) {
+	t.Setenv("SERPAPI_API_KEY", "test-key")
+	t.Setenv("GF2_SERPAPI_FALLBACK", "true")
+	var serpCalls int
+	p := serpFallbackProvider(t, deadlineRapid, &serpCalls)
+
+	got, err := p.Search(context.Background(), SearchRequest{
+		Origin: "TLV", Destination: "MAD", DepartureDate: "2027-06-10",
+		Adults: 1, Currency: "USD", CabinClass: "ECONOMY",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serpCalls == 0 {
+		t.Fatal("one-way RapidAPI timeout skipped SerpAPI")
+	}
+	if len(got) != 1 || got[0].Price.Amount != 199 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestSearch_roundTripRapidAPITimeoutFallsBackToSerpAPI(t *testing.T) {
+	t.Setenv("SERPAPI_API_KEY", "test-key")
+	t.Setenv("GF2_SERPAPI_FALLBACK", "true")
+	var serpCalls int
+	p := serpFallbackProvider(t, deadlineRapid, &serpCalls)
+
+	got, err := p.Search(context.Background(), SearchRequest{
+		Origin: "TLV", Destination: "MAD",
+		DepartureDate: "2027-06-10", ReturnDate: "2027-06-17",
+		Adults: 1, Currency: "USD", CabinClass: "ECONOMY",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serpCalls == 0 {
+		t.Fatal("round-trip RapidAPI timeout skipped SerpAPI")
+	}
+	if len(got) != 1 || len(got[0].Legs) != 2 {
+		t.Fatalf("expected complete SerpAPI round trip, got %+v", got)
+	}
+}
+
+func TestSearch_oneWayEmptyRapidAPIStillFallsBackToSerpAPI(t *testing.T) {
+	t.Setenv("SERPAPI_API_KEY", "test-key")
+	t.Setenv("GF2_SERPAPI_FALLBACK", "true")
+	var serpCalls int
+	empty := func(*http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		rec.Header().Set("Content-Type", "application/json")
+		_, _ = rec.Write([]byte(`{"status":true,"message":"Success","data":{"itineraries":{"topFlights":[],"otherFlights":[]}}}`))
+		return rec.Result(), nil
+	}
+	p := serpFallbackProvider(t, empty, &serpCalls)
+
+	got, err := p.Search(context.Background(), SearchRequest{
+		Origin: "TLV", Destination: "MAD", DepartureDate: "2027-06-10",
+		Adults: 1, Currency: "USD", CabinClass: "ECONOMY",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serpCalls == 0 {
+		t.Fatal("empty RapidAPI result skipped SerpAPI")
+	}
+	if len(got) != 1 {
+		t.Fatalf("results=%d", len(got))
+	}
+}
+
+func TestSearch_timeoutKeepsRapidAPIErrorWhenSerpAPIEmpty(t *testing.T) {
+	t.Setenv("SERPAPI_API_KEY", "test-key")
+	t.Setenv("GF2_SERPAPI_FALLBACK", "true")
+	var serpCalls int
+	p := serpFallbackProvider(t, deadlineRapid, &serpCalls)
+	p.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Query().Get("engine") == "google_flights" || strings.Contains(req.URL.Host, "serpapi.com") {
+			serpCalls++
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			_, _ = rec.Write([]byte(`{"best_flights":[],"other_flights":[]}`))
+			return rec.Result(), nil
+		}
+		return nil, context.DeadlineExceeded
+	})
+
+	_, err := p.Search(context.Background(), SearchRequest{
+		Origin: "TLV", Destination: "MAD", DepartureDate: "2027-06-10",
+		Adults: 1, Currency: "USD",
+	})
+	if err == nil || !strings.Contains(err.Error(), "deadline") {
+		t.Fatalf("expected RapidAPI deadline after empty SerpAPI, err=%v", err)
+	}
+	if serpCalls == 0 {
+		t.Fatal("timeout did not try SerpAPI")
+	}
+}
+
+func TestSearchLegCached_timeoutFallsBackToSerpAPI(t *testing.T) {
+	t.Setenv("SERPAPI_API_KEY", "test-key")
+	t.Setenv("GF2_SERPAPI_FALLBACK", "true")
+	var serpCalls int
+	p := serpFallbackProvider(t, deadlineRapid, &serpCalls)
+
+	got, err := p.searchLegCached(context.Background(), SearchRequest{
+		Origin: "TLV", Destination: "MAD", DepartureDate: "2027-06-10",
+		Adults: 1, Currency: "USD",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serpCalls == 0 || len(got) != 1 {
+		t.Fatalf("leg timeout fallback calls=%d results=%d", serpCalls, len(got))
+	}
+}
+
 func TestTrySerpAPIFallback_Disabled(t *testing.T) {
 	t.Setenv("SERPAPI_API_KEY", "test-key")
 	t.Setenv("GF2_SERPAPI_FALLBACK", "false")
