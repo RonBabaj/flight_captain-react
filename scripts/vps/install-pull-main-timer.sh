@@ -40,12 +40,12 @@ EOF
 
 sudo tee "$UNIT_DIR/$TIMER" >/dev/null <<EOF
 [Unit]
-Description=Pull-rollout Fly-Fix every minute (GA SSH alternative)
+Description=Pull-rollout Fly-Fix every 12 minutes (GA SSH backup)
 
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=60s
-AccuracySec=15s
+OnUnitActiveSec=12min
+AccuracySec=30s
 Persistent=true
 Unit=${SERVICE}
 
@@ -58,6 +58,9 @@ sudo systemctl enable --now "$TIMER"
 # Do not block on the oneshot. pull-main may pull GHCR images (or, in
 # emergency local-build mode, compile under flock). `systemctl start` without
 # --no-block waits for that to finish; Ship's SSH nudge must stay short.
-sudo systemctl start --no-block "$SERVICE" || true
-echo "OK: $TIMER enabled (pulls main every ~60s when behind)"
+# pull-main itself sets SKIP_START so a rollout does not nest another oneshot.
+if [[ "${FLYFIX_PULL_MAIN_TIMER_SKIP_START:-0}" != "1" ]]; then
+  sudo systemctl start --no-block "$SERVICE" || true
+fi
+echo "OK: $TIMER enabled (pulls main every ~12min when behind)"
 systemctl list-timers "$TIMER" --no-pager || true

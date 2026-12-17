@@ -133,7 +133,100 @@ mark_changed_paths() {
   done <<<"$(git diff --name-only "$from_ref" "$to_ref" || true)"
 }
 
+# Last assignment wins, matching px-x11-hold-replay-watch.sh (root .env, then backend/.env).
+px_x11_replay_enabled() {
+  local flag=0 f line
+  for f in "$APP_ROOT/.env" "$APP_ROOT/backend/.env"; do
+    [[ -f "$f" ]] || continue
+    line="$(grep -E '^SCRAPER_PX_X11_REPLAY=' "$f" 2>/dev/null | tail -n 1 || true)"
+    if [[ -n "$line" ]]; then
+      flag="${line#SCRAPER_PX_X11_REPLAY=}"
+      flag="${flag%$'\r'}"
+    fi
+  done
+  [[ "$flag" == "1" ]]
+}
+
+# Rewrite one key in a Fly-Fix env file. Does not print file contents.
+upsert_env_key() {
+  local file="$1" key="$2" value="$3"
+  local tmp
+  [[ -f "$file" ]] || return 0
+  if grep -qx "${key}=${value}" "$file" 2>/dev/null; then
+    return 0
+  fi
+  tmp="$(mktemp)"
+  if grep -q "^${key}=" "$file" 2>/dev/null; then
+    awk -v k="$key" -v v="$value" '
+      $0 ~ ("^" k "=") { if (!done) { print k "=" v; done=1; next } next }
+      { print }
+    ' "$file" >"$tmp"
+  else
+    cat "$file" >"$tmp"
+    printf '\n%s=%s\n' "$key" "$value" >>"$tmp"
+  fi
+  if cat "$tmp" >"$file" 2>/dev/null; then
+    rm -f "$tmp"
+    return 0
+  fi
+  if command -v sudo >/dev/null 2>&1 && sudo -n tee "$file" <"$tmp" >/dev/null; then
+    rm -f "$tmp"
+    return 0
+  fi
+  rm -f "$tmp"
+  log "WARN: could not set ${key} in ${file}"
+  return 1
+}
+
+# Approved always-on CPU cuts. Compose also pins these on the scraper container.
+# Host .env must match so the X11 watcher (reads root/backend .env) stays off.
+apply_cpu_cut_env() {
+  local f
+  for f in "$APP_ROOT/.env" "$APP_ROOT/backend/.env"; do
+    upsert_env_key "$f" SCRAPER_PX_X11_REPLAY 0 || true
+    upsert_env_key "$f" SCRAPER_SKY_HOME_KEEPALIVE_MS 0 || true
+    upsert_env_key "$f" SCRAPER_WARM_ON_START 0 || true
+  done
+  log "cpu-cut env flags set (X11 replay, Sky home keepalive, warm loop off)"
+}
+
+reconcile_pull_main_timer() {
+  local unit=/etc/systemd/system/flyfix-pull-main.timer
+  if [[ -f "$unit" ]] && grep -q '^OnUnitActiveSec=12min' "$unit" 2>/dev/null; then
+    return 0
+  fi
+  if [[ -x scripts/vps/install-pull-main-timer.sh ]]; then
+    sudo env FLYFIX_PULL_MAIN_TIMER_SKIP_START=1 scripts/vps/install-pull-main-timer.sh || true
+    log "reconciled flyfix-pull-main.timer to 12min"
+  fi
+}
+
+reconcile_flight_chrome_watchdog() {
+  local unit=/etc/systemd/system/flyfix-flight-chrome-watchdog.service
+  if [[ -f "$unit" ]] && grep -q 'FLIGHT_CHROME_WATCHDOG_INTERVAL=180' "$unit" 2>/dev/null \
+    && grep -q 'FLIGHT_CHROME_WATCHDOG_RECYCLE_S=0' "$unit" 2>/dev/null; then
+    return 0
+  fi
+  if [[ -x scripts/vps/install-flight-chrome-watchdog.sh ]]; then
+    sudo scripts/vps/install-flight-chrome-watchdog.sh || true
+    log "reconciled flight Chrome watchdog interval to 180s (recycle stays off)"
+  fi
+}
+
+stop_hold_watch() {
+  if [[ -x scripts/vps/start-px-x11-hold-watch.sh ]]; then
+    bash scripts/vps/start-px-x11-hold-watch.sh --stop || true
+    log "px-x11-hold-replay-watch left stopped (SCRAPER_PX_X11_REPLAY!=1)"
+  else
+    pkill -f 'px-x11-hold-replay-watch.sh' 2>/dev/null || true
+  fi
+}
+
 restart_hold_watch() {
+  if ! px_x11_replay_enabled; then
+    stop_hold_watch
+    return 0
+  fi
   # Unlock before spawn so the child cannot inherit the rollout flock on fd 9.
   flock -u 9 2>/dev/null || true
   if [[ -x scripts/vps/start-px-x11-hold-watch.sh ]]; then
@@ -266,6 +359,7 @@ if ! flock -n 9; then
 fi
 
 cd "$APP_ROOT"
+apply_cpu_cut_env
 # systemd/root can hit "dubious ownership" and exit 128 — keep safe.directory set.
 git config --global --get-all safe.directory 2>/dev/null | grep -Fxq "$APP_ROOT" \
   || git config --global --add safe.directory "$APP_ROOT" 2>/dev/null || true
@@ -305,8 +399,11 @@ else
     if [[ -n "$PREV_SHA" && "$PREV_SHA" == "$LOCAL" ]]; then
       default_images_from_sha latest
       reconcile_frontend_container || true
-      restart_hold_watch
-      log "already current — rollout-sha matches"
+      # Do not restart the X11 Hold watcher on the no-op path. That restart was
+      # Sky captcha machinery and ran about once a minute while already current.
+      reconcile_pull_main_timer
+      reconcile_flight_chrome_watchdog
+      log "already current — rollout-sha matches; skip px-x11 hold watch restart"
       exit 0
     fi
     # Git is current but rollout never finished. Finish from last successful
@@ -350,6 +447,7 @@ fi
 if [[ -x scripts/vps/install-flight-chrome-watchdog.sh ]]; then
   sudo scripts/vps/install-flight-chrome-watchdog.sh || true
 fi
+reconcile_pull_main_timer
 
 refresh_args=()
 [[ "$needs_api" == "1" ]] && refresh_args+=(flyfix-api)
@@ -450,7 +548,11 @@ _compose ps -a
 if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
   docker exec flight-scraper node scripts/warm-flight-chrome.js || true
 fi
-restart_hold_watch
+if px_x11_replay_enabled; then
+  restart_hold_watch
+else
+  stop_hold_watch
+fi
 if [[ -f infra/nginx-proxy-manager/docker-compose.yml ]]; then
   sudo mkdir -p /opt/stacks/nginx-proxy-manager
   sudo cp infra/nginx-proxy-manager/docker-compose.yml /opt/stacks/nginx-proxy-manager/

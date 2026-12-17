@@ -3,6 +3,7 @@
 # Usage:
 #   start-px-x11-hold-watch.sh           # no-op if already running
 #   start-px-x11-hold-watch.sh --restart # stop existing, then start one
+#   start-px-x11-hold-watch.sh --stop    # stop existing, do not start
 set -euo pipefail
 
 ROOT="${FLIGHT_APP_ROOT:-/opt/apps/flight_captain-react}"
@@ -13,12 +14,14 @@ LOCK_FILE="${SCRAPER_PX_X11_WATCH_LOCK:-${STATE_DIR}/px-x11-hold-watch.lock}"
 LOG_DIR="${STATE_DIR}/px-hold-captures"
 LOG="${SCRAPER_PX_X11_WATCH_LOG:-${LOG_DIR}/x11-replay-watch.log}"
 RESTART=0
+STOP=0
 
 for arg in "$@"; do
   case "$arg" in
     --restart) RESTART=1 ;;
+    --stop) STOP=1 ;;
     -h|--help)
-      echo "Usage: $0 [--restart]" >&2
+      echo "Usage: $0 [--restart|--stop]" >&2
       exit 0
       ;;
   esac
@@ -66,6 +69,12 @@ stop_all_watches() {
   done
   rm -f "$PID_FILE" 2>/dev/null || true
 }
+
+if (( STOP )); then
+  stop_all_watches
+  echo "stopped px-x11-hold-replay-watch"
+  exit 0
+fi
 
 if (( RESTART )); then
   stop_all_watches
