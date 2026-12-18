@@ -124,6 +124,10 @@ export interface FlightResultCardProps {
   searchReturnRoute?: { from: string; to: string };
   /** Total number of travelers in the search (adults + children + infants) */
   passengerCount?: number;
+  /** When set, show a heart control to bookmark / unbookmark this flight. */
+  saved?: boolean;
+  saveBusy?: boolean;
+  onToggleSave?: () => void;
 }
 
 export function FlightResultCard({
@@ -135,6 +139,9 @@ export function FlightResultCard({
   searchReturnDate,
   searchReturnRoute,
   passengerCount,
+  saved = false,
+  saveBusy = false,
+  onToggleSave,
 }: FlightResultCardProps) {
   const { theme } = useTheme();
   const { t, isRTL, currency: displayCurrency, timeDisplay, locale } = useLocale();
@@ -378,6 +385,25 @@ export function FlightResultCard({
           )}
         </View>
         <View style={[c.footerActions, isRTL && { flexDirection: 'row-reverse' }]}>
+          {onToggleSave ? (
+            <TouchableOpacity
+              onPress={(e) => {
+                e.stopPropagation();
+                onToggleSave();
+              }}
+              style={c.saveBtn}
+              disabled={saveBusy}
+              accessibilityRole="button"
+              accessibilityLabel={saved ? t('account_unsave_flight') : t('account_save_flight')}
+            >
+              <AppIcon
+                name="heart-outline"
+                size={18}
+                color={saved ? theme.buttonBg : theme.textMuted}
+                fallbackText={saved ? '♥' : '♡'}
+              />
+            </TouchableOpacity>
+          ) : null}
           <TouchableOpacity
             onPress={(e) => {
               e.stopPropagation();
@@ -468,6 +494,14 @@ const c = StyleSheet.create({
   airlineText: { fontSize: 12, fontWeight: '500', flex: 1, minWidth: 120 },
   codeshareText: { fontSize: 12, marginTop: 2 },
   footerActions: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 0 },
+  saveBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 6,
+    minHeight: 36,
+    minWidth: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   detailsLink: {
     flexDirection: 'row',
     alignItems: 'center',

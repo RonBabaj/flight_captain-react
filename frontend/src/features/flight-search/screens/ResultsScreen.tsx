@@ -77,6 +77,16 @@ import { EditSearchModal } from '../../../components/search/EditSearchModal';
 import { HubRouteSummaryModal } from '../../../components/search/HubRouteSummaryModal';
 import { CheaperCitiesSection } from '../components/CheaperCitiesSection';
 import { goToSearchResults } from '../../../navigation/goToSearchResults';
+import { useAuth } from '../../../context/AuthContext';
+import {
+  deleteSavedFlight,
+  fetchSavedFilters,
+  fetchSavedFlights,
+  flightFingerprint,
+  putSavedFilters,
+  saveFlight,
+} from '../../../api/account';
+import type { SearchFilters } from '../../../store/searchStore';
 
 
 /** Snapshot generation for async work that must not clobber a newer search. */
@@ -155,6 +165,7 @@ function sortResults(
 export function ResultsScreen({ route }: { route: { params: Record<string, unknown> } }) {
   const { theme } = useTheme();
   const { currency, locale, t, isRTL, language } = useLocale();
+  const { isSignedIn, token } = useAuth();
   const runtimeConfig = useRuntimeConfig();
   const { updateUrl, paramsFromUrl } = useSearchParams();
   const navigation = useNavigation<any>();
@@ -175,6 +186,11 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
     filters,
     providerStats,
   } = useSearchStore();
+  const [savedFingerprints, setSavedFingerprints] = useState<Set<string>>(() => new Set());
+  const [saveFlightBusyId, setSaveFlightBusyId] = useState<string | null>(null);
+  const [saveFiltersBusy, setSaveFiltersBusy] = useState(false);
+  const [saveFiltersDone, setSaveFiltersDone] = useState(false);
+  const appliedSavedFiltersRef = useRef(false);
   const isDynamicDestinations = useMemo(() => {
     if (isDynamicDestinationsSearch(storeParams)) return true;
     let nav: { getState?: () => { routeNames?: string[] } | undefined; getParent?: () => unknown } | undefined =
@@ -240,6 +256,155 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
   const searchProgressRef = useRef<SearchProgress | null>(null);
   const [showFiltersModal, setShowFiltersModal] = useState(false);
   const [showEditSearchModal, setShowEditSearchModal] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isSignedIn || !token) {
+      setSavedFingerprints(new Set());
+      return;
+    }
+    (async () => {
+      try {
+        const list = await fetchSavedFlights(token);
+        if (cancelled) return;
+        setSavedFingerprints(new Set(list.map((f) => f.fingerprint).filter(Boolean)));
+      } catch {
+        // ignore — save buttons still work
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isSignedIn, token]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isSignedIn || !token || appliedSavedFiltersRef.current) return;
+    const filtersAreDefault =
+      filters.maxStops == null &&
+      (!filters.airlines || filters.airlines.length === 0) &&
+      !filters.departureAfter &&
+      !filters.departureBefore &&
+      filters.maxDurationMinutes == null;
+    if (!filtersAreDefault) {
+      appliedSavedFiltersRef.current = true;
+      return;
+    }
+    (async () => {
+      try {
+        const saved = await fetchSavedFilters(token);
+        if (cancelled) return;
+        const next: Partial<SearchFilters> = {};
+        const raw = (saved.filters ?? {}) as Partial<SearchFilters>;
+        if (raw.maxStops !== undefined) next.maxStops = raw.maxStops ?? null;
+        if (Array.isArray(raw.airlines)) next.airlines = raw.airlines;
+        if (raw.departureAfter) next.departureAfter = raw.departureAfter;
+        if (raw.departureBefore) next.departureBefore = raw.departureBefore;
+        if (raw.maxDurationMinutes != null) next.maxDurationMinutes = raw.maxDurationMinutes;
+        if (Object.keys(next).length > 0) {
+          searchActions.setFilters(next);
+        }
+      } catch {
+        // ignore
+      } finally {
+        appliedSavedFiltersRef.current = true;
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isSignedIn, token, filters.maxStops, filters.airlines, filters.departureAfter, filters.departureBefore, filters.maxDurationMinutes]);
+
+  const handleSaveFilters = useCallback(async () => {
+    if (!isSignedIn || !token) {
+      navigation.navigate('Login');
+      return;
+    }
+    setSaveFiltersBusy(true);
+    setSaveFiltersDone(false);
+    try {
+      await putSavedFilters(token, {
+        adults: storeParams?.adults ?? 1,
+        children: storeParams?.children ?? 0,
+        infants: storeParams?.infants ?? 0,
+        cabinClass: storeParams?.cabinClass ?? 'ECONOMY',
+        filters: {
+          maxStops: filters.maxStops,
+          airlines: filters.airlines,
+          departureAfter: filters.departureAfter,
+          departureBefore: filters.departureBefore,
+          maxDurationMinutes: filters.maxDurationMinutes,
+        },
+      });
+      setSaveFiltersDone(true);
+      setTimeout(() => setSaveFiltersDone(false), 2000);
+    } catch {
+      // keep quiet; user can retry
+    } finally {
+      setSaveFiltersBusy(false);
+    }
+  }, [isSignedIn, token, storeParams, filters, navigation]);
+
+  const handleToggleSaveFlight = useCallback(
+    async (option: FlightOption) => {
+      if (!isSignedIn || !token) {
+        navigation.navigate('Login');
+        return;
+      }
+      const fp = flightFingerprint(option);
+      if (!fp) return;
+      setSaveFlightBusyId(option.id);
+      try {
+        if (savedFingerprints.has(fp)) {
+          await deleteSavedFlight(token, { fingerprint: fp });
+          setSavedFingerprints((prev) => {
+            const next = new Set(prev);
+            next.delete(fp);
+            return next;
+          });
+        } else {
+          const origin =
+            storeParams?.origin ||
+            option.legs?.[0]?.segments?.[0]?.from?.code ||
+            '';
+          const destination =
+            storeParams?.destination ||
+            option.legs?.[0]?.segments?.slice(-1)?.[0]?.to?.code ||
+            '';
+          await saveFlight(token, {
+            fingerprint: fp,
+            origin,
+            destination,
+            departureDate: storeParams?.departureDate,
+            returnDate: storeParams?.returnDate || undefined,
+            summary: origin && destination ? `${origin} → ${destination}` : undefined,
+            priceAmount: option.price?.amount,
+            priceCurrency: option.price?.currency,
+            snapshot: option,
+          });
+          setSavedFingerprints((prev) => new Set(prev).add(fp));
+        }
+      } catch {
+        // ignore
+      } finally {
+        setSaveFlightBusyId(null);
+      }
+    },
+    [isSignedIn, token, savedFingerprints, storeParams, navigation],
+  );
+
+  const filtersPanelSaveProps = isSignedIn
+    ? {
+        onSaveFilters: handleSaveFilters,
+        saveFiltersBusy,
+        saveFiltersDone,
+        saveFiltersLabel: saveFiltersDone ? t('account_save_filters_done') : t('account_save_filters'),
+      }
+    : {
+        onSaveFilters: handleSaveFilters,
+        saveFiltersLabel: t('account_save_filters_sign_in'),
+      };
+
   // Start visible — opacity 0 on first paint caused a blank (white) Results screen during PENDING.
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const [resultsHasMore, setResultsHasMore] = useState(false);
@@ -1669,6 +1834,11 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
                 (storeParams?.children ?? 0) +
                 (storeParams?.infants ?? 0)
               }
+              saved={savedFingerprints.has(flightFingerprint(item))}
+              saveBusy={saveFlightBusyId === item.id}
+              onToggleSave={() => {
+                void handleToggleSaveFlight(item);
+              }}
             />
           </StaggeredEntrance>
         )}
@@ -1857,6 +2027,7 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
                   onFiltersChange={(f) => searchActions.setFilters(f)}
                   results={results}
                   noResults={results.length === 0}
+                  {...filtersPanelSaveProps}
                 />
               </>
             ) : (
@@ -1884,7 +2055,15 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
                   </View>
                   {resultsList}
                 </Animated.View>
-                <FiltersPanel variant="sidebar" sidebarPosition="right" filters={filters} onFiltersChange={(f) => searchActions.setFilters(f)} results={results} noResults={results.length === 0} />
+                <FiltersPanel
+                  variant="sidebar"
+                  sidebarPosition="right"
+                  filters={filters}
+                  onFiltersChange={(f) => searchActions.setFilters(f)}
+                  results={results}
+                  noResults={results.length === 0}
+                  {...filtersPanelSaveProps}
+                />
               </>
             )}
           </>
@@ -1898,6 +2077,7 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
                 onFiltersChange={(f) => searchActions.setFilters(f)}
                 results={results}
                 noResults={results.length === 0}
+                {...filtersPanelSaveProps}
               />
             )}
             <View style={styles.resultsColumn}>
@@ -1948,6 +2128,7 @@ export function ResultsScreen({ route }: { route: { params: Record<string, unkno
                   onFiltersChange={(f) => searchActions.setFilters(f)}
                   results={results}
                   noResults={results.length === 0}
+                  {...filtersPanelSaveProps}
                 />
               ) : null}
               <Animated.View style={{ flex: 1, opacity: fadeAnim }}>

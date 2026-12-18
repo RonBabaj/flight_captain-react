@@ -5,9 +5,11 @@ import { useTheme } from '../../../theme/ThemeContext';
 import { useLocale } from '../../../context/LocaleContext';
 import { useAuth } from '../../../context/AuthContext';
 import { SettingsPageLayout } from '../../settings/components/SettingsPageLayout';
-import { SettingsSection, SettingsPlaceholder } from '../../settings/components/SettingsSection';
-import { SettingsNavRow } from '../../settings/components/SettingsNavRow';
+import { SettingsSection } from '../../settings/components/SettingsSection';
 import { ChangePasswordForm } from '../../auth/components/LoginForm';
+import { ProfileSection } from '../components/ProfileSection';
+import { SavedFlightsSection } from '../components/SavedFlightsSection';
+import { SavedFiltersSection } from '../components/SavedFiltersSection';
 
 export function AccountScreen() {
   const { theme } = useTheme();
@@ -64,29 +66,9 @@ export function AccountScreen() {
         </View>
       </View>
 
-      <SettingsSection
-        icon="person-outline"
-        title={t('settings_profile_title')}
-        subtitle={t('settings_profile_subtitle')}
-      >
-        <SettingsPlaceholder text={t('settings_feature_coming_soon')} />
-      </SettingsSection>
-
-      <SettingsSection
-        icon="heart-outline"
-        title={t('settings_favorites_title')}
-        subtitle={t('settings_favorites_subtitle')}
-      >
-        <SettingsPlaceholder text={t('settings_feature_coming_soon')} />
-      </SettingsSection>
-
-      <SettingsSection
-        icon="options-outline"
-        title={t('settings_search_defaults_title')}
-        subtitle={t('settings_search_defaults_subtitle')}
-      >
-        <SettingsPlaceholder text={t('settings_feature_coming_soon')} />
-      </SettingsSection>
+      <ProfileSection />
+      <SavedFlightsSection />
+      <SavedFiltersSection />
 
       <SettingsSection
         icon="shield-outline"
