@@ -17,6 +17,9 @@ import { useBreakpoint, useContentGutter } from '../../../hooks/useResponsive';
 import { layout } from '../../../theme/tokens';
 import { screenError } from '../../../utils/screenError';
 import { goToSearchResults } from '../../../navigation/goToSearchResults';
+import { useAuth } from '../../../context/AuthContext';
+import { fetchAccountProfile, fetchSavedFilters } from '../../../api/account';
+import type { SearchFilters } from '../../../store/searchStore';
 
 const defaultParams: CreateSearchSessionRequest = {
   origin: '',
@@ -36,6 +39,7 @@ const defaultParams: CreateSearchSessionRequest = {
 export function SearchFormScreen({ navigation }: { navigation: any }) {
   const { theme } = useTheme();
   const { currency, locale, t } = useLocale();
+  const { isSignedIn, token } = useAuth();
   const { paramsFromUrl, updateUrl } = useSearchParams();
   const breakpoint = useBreakpoint();
   const gutter = useContentGutter();
@@ -58,6 +62,55 @@ export function SearchFormScreen({ navigation }: { navigation: any }) {
       infants: merged.infants ?? 0,
     };
   });
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isSignedIn || !token) return;
+    const fromUrl = paramsFromUrl;
+    const cached = getCachedSearch();
+    (async () => {
+      try {
+        const [saved, profile] = await Promise.all([
+          fetchSavedFilters(token),
+          fetchAccountProfile(token).catch(() => null),
+        ]);
+        if (cancelled) return;
+        setParams((prev) => {
+          const next = { ...prev };
+          // URL / last-search cache win when they already set passenger/cabin fields.
+          if (fromUrl.adults == null && cached?.adults == null) next.adults = saved.adults ?? next.adults;
+          if (fromUrl.children == null && cached?.children == null) next.children = saved.children ?? next.children;
+          if (fromUrl.infants == null && cached?.infants == null) next.infants = saved.infants ?? next.infants;
+          if (!fromUrl.cabinClass && !cached?.cabinClass) {
+            const cabin = saved.cabinClass || next.cabinClass || 'ECONOMY';
+            next.cabinClass = cabin;
+            next.cabinPreference = cabin;
+          }
+          if (!next.origin?.trim() && !fromUrl.origin && !cached?.origin && profile?.homeAirport) {
+            next.origin = profile.homeAirport;
+          }
+          return next;
+        });
+        const raw = (saved.filters ?? {}) as Partial<SearchFilters>;
+        const filterPatch: Partial<SearchFilters> = {};
+        if (raw.maxStops !== undefined) filterPatch.maxStops = raw.maxStops ?? null;
+        if (Array.isArray(raw.airlines)) filterPatch.airlines = raw.airlines;
+        if (raw.departureAfter) filterPatch.departureAfter = raw.departureAfter;
+        if (raw.departureBefore) filterPatch.departureBefore = raw.departureBefore;
+        if (raw.maxDurationMinutes != null) filterPatch.maxDurationMinutes = raw.maxDurationMinutes;
+        if (Object.keys(filterPatch).length > 0) {
+          searchActions.setFilters(filterPatch);
+        }
+      } catch {
+        // ignore — form keeps hardcoded defaults
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // Intentionally once per signed-in session token; URL is read at effect start.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSignedIn, token]);
 
   useEffect(() => {
     const sid = paramsFromUrl.sessionId;

@@ -59,6 +59,7 @@ func initAuthStore() {
 		log.Printf("[AUTH] create expires_at index failed: %v", err)
 	}
 	bootstrapAdminUser()
+	initAccountStore()
 	go purgeExpiredAuthSessionsLoop()
 }
 

@@ -6,3 +6,4 @@ export * from './flights';
 export * from './affiliate';
 export * from './booking';
 export * from './explore';
+export * from './account';

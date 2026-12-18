@@ -29,11 +29,17 @@ interface FiltersPanelProps {
   onClose?: () => void;
   /** Extra content rendered below the filter controls (sidebar mode only). */
   footer?: React.ReactNode;
+  /** Signed-in: persist current passengers/cabin/filters as Saved filters. */
+  onSaveFilters?: () => void | Promise<void>;
+  saveFiltersLabel?: string;
+  saveFiltersBusy?: boolean;
+  saveFiltersDone?: boolean;
 }
 
 export function FiltersPanel({
   filters, onFiltersChange, results, noResults,
   variant, sidebarPosition = 'left', visible, onClose, footer,
+  onSaveFilters, saveFiltersLabel, saveFiltersBusy, saveFiltersDone,
 }: FiltersPanelProps) {
   const { theme } = useTheme();
   const { t, isRTL } = useLocale();
@@ -128,6 +134,36 @@ export function FiltersPanel({
       )}
 
       {noResults && <Text style={[f.hint, { color: theme.textMuted }]}>{t('no_results_search_first')}</Text>}
+
+      {onSaveFilters ? (
+        <TouchableOpacity
+          style={[
+            f.saveFiltersBtn,
+            {
+              borderColor: saveFiltersDone ? theme.primary : theme.cardBorder,
+              backgroundColor: saveFiltersDone ? theme.primary + '18' : theme.screenBg,
+            },
+          ]}
+          onPress={() => {
+            void onSaveFilters();
+          }}
+          disabled={!!saveFiltersBusy}
+          activeOpacity={0.75}
+        >
+          <Text
+            style={[
+              f.saveFiltersText,
+              { color: saveFiltersDone ? theme.primary : theme.text },
+            ]}
+          >
+            {saveFiltersBusy
+              ? '…'
+              : saveFiltersDone
+                ? saveFiltersLabel || t('account_save_filters_done')
+                : saveFiltersLabel || t('account_save_filters')}
+          </Text>
+        </TouchableOpacity>
+      ) : null}
     </>
   );
 
@@ -217,6 +253,15 @@ const f = StyleSheet.create({
   airlineCount: { fontSize: 12 },
 
   hint: { fontSize: 13, marginTop: 16, fontStyle: 'italic' },
+  saveFiltersBtn: {
+    marginTop: 16,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+  },
+  saveFiltersText: { fontSize: 14, fontWeight: '700' },
 
   footer: { borderTopWidth: StyleSheet.hairlineWidth },
 });
