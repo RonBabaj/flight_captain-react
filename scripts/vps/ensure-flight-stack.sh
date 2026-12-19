@@ -18,16 +18,42 @@ fi
 cd "$APP_ROOT"
 
 load_env() {
-  if [ ! -f "$ENV_FILE" ]; then
-    return 0
+  if [ -f "$ENV_FILE" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    source <(
+      grep -E '^(SCRAPER_PROXY_URL|FLIGHT_VNC_PASSWORD|FLIGHT_CHROME_PROXY_LOCAL_PORT)=' "$ENV_FILE" | sed 's/\r$//'
+    )
+    set +a
+    export FLIGHT_VNC_PASSWORD
   fi
-  set -a
-  # shellcheck disable=SC1090
-  source <(
-    grep -E '^(SCRAPER_PROXY_URL|FLIGHT_VNC_PASSWORD|FLIGHT_CHROME_PROXY_LOCAL_PORT)=' "$ENV_FILE" | sed 's/\r$//'
-  )
-  set +a
-  export FLIGHT_VNC_PASSWORD
+  # Compose no longer defaults to :latest. Prefer root .env SHA pins from
+  # pull-main; otherwise pin to the checked-out git SHA.
+  local root_env="$APP_ROOT/.env"
+  if [ -f "$root_env" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    source <(
+      grep -E '^(FLYFIX_API_IMAGE|FLYFIX_FRONTEND_IMAGE|FLYFIX_SCRAPER_IMAGE)=' "$root_env" | sed 's/\r$//'
+    )
+    set +a
+  fi
+  local sha prefix
+  prefix="ghcr.io/ronbabaj/flight_captain-react"
+  if command -v git >/dev/null 2>&1 && [ -d "$APP_ROOT/.git" ]; then
+    sha="$(git -C "$APP_ROOT" rev-parse HEAD 2>/dev/null || true)"
+  fi
+  if [ -n "${sha:-}" ]; then
+    case "${FLYFIX_API_IMAGE:-}" in
+      ""|*:latest) export FLYFIX_API_IMAGE="${prefix}-flyfix-api:${sha}" ;;
+    esac
+    case "${FLYFIX_FRONTEND_IMAGE:-}" in
+      ""|*:latest) export FLYFIX_FRONTEND_IMAGE="${prefix}-flyfix-frontend:${sha}" ;;
+    esac
+    case "${FLYFIX_SCRAPER_IMAGE:-}" in
+      ""|*:latest) export FLYFIX_SCRAPER_IMAGE="${prefix}-flight-scraper:${sha}" ;;
+    esac
+  fi
 }
 
 load_env

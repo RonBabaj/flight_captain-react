@@ -35,8 +35,10 @@ Each image is tagged `:<commit-sha>` and `:latest` (names lowercased).
    - status/log under `/var/lib/flight-scraper/gha-ship.*`
 3. **confirm** — public health `gitSha` (and SSH stamp fallback) **plus** SSH
    inspect that `flyfix-api` / `flyfix-frontend` / `flight-scraper` are running
-   `ghcr.io/...` images (sha or `:latest`). A matching gitSha alone is not
-   enough (local builds can stamp the same SHA without a GHCR pull).
+   `ghcr.io/...:<expect-sha>` images. `:latest` is not accepted: a stale local
+   `:latest` can leave the frontend on an old UI while `/health` gitSha already
+   matches. A matching gitSha alone is not enough (local builds can stamp the
+   same SHA without a GHCR pull).
 
 Rollout flock: `/var/lock/flyfix-pull-main.lock` (shared by root timer and the
 SSH ship user). Do not use a root-owned lock under `/var/lib/flight-scraper`.
@@ -86,8 +88,10 @@ queues against apartment-monitor local builds on the same dockerd.
 - Do **not** interrupt a detached on-VPS `docker build` or the running Fly-Fix
   containers while waiting for the first Actions ship; after merge, the GHCR
   path replaces on-VPS builds going forward.
-- The pull-main timer still syncs git. Without GHCR credentials on the host it
-  will **not** tear down containers when `:latest` cannot be pulled; use the
+- The pull-main timer still syncs git and **pins** `FLYFIX_*_IMAGE` to the
+  checked-out git SHA (written into the project `.env`). It must not recreate
+  Fly-Fix containers from `:latest`. Without GHCR credentials on the host it
+  will **not** tear down containers when the SHA tag cannot be pulled; use the
   emergency local-build commands above, or re-run the Actions ship so SSH
   can `docker login` with a fresh token.
 - Ship SSH needs inbound TCP/22 from the GitHub-hosted runner. If every

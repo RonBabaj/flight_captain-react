@@ -100,12 +100,59 @@ flyfix_containers_running() {
   return 0
 }
 
+# Pin Fly-Fix images to a commit SHA. Never default to :latest — a stale local
+# :latest (and compose ${VAR:-...:latest}) is what made the 12-minute timer
+# recreate flyfix-frontend on an old Account UI while the API stayed on SHA.
+image_tag_is_latest() {
+  local img="${1:-}"
+  [[ "$img" == *:latest ]]
+}
+
+sha_image() {
+  local service="$1"
+  local sha="$2"
+  printf '%s-%s:%s\n' "$GHCR_PREFIX" "$service" "$sha"
+}
+
+pin_image_var() {
+  local var="$1"
+  local service="$2"
+  local sha="$3"
+  # Always rewrite to this commit. A previous SHA pin (or :latest) in the
+  # environment / project .env must not survive a new rollout.
+  printf -v "$var" '%s' "$(sha_image "$service" "$sha")"
+  export "$var"
+}
+
 default_images_from_sha() {
-  local sha="${1:-latest}"
-  FLYFIX_API_IMAGE="${FLYFIX_API_IMAGE:-${GHCR_PREFIX}-flyfix-api:${sha}}"
-  FLYFIX_FRONTEND_IMAGE="${FLYFIX_FRONTEND_IMAGE:-${GHCR_PREFIX}-flyfix-frontend:${sha}}"
-  FLYFIX_SCRAPER_IMAGE="${FLYFIX_SCRAPER_IMAGE:-${GHCR_PREFIX}-flight-scraper:${sha}}"
-  export FLYFIX_API_IMAGE FLYFIX_FRONTEND_IMAGE FLYFIX_SCRAPER_IMAGE
+  local sha="${1:-}"
+  if [[ -z "$sha" || "$sha" == "latest" ]]; then
+    log "ERROR: refusing to pin Fly-Fix images to :latest (need a git SHA)"
+    return 1
+  fi
+  pin_image_var FLYFIX_API_IMAGE flyfix-api "$sha"
+  pin_image_var FLYFIX_FRONTEND_IMAGE flyfix-frontend "$sha"
+  pin_image_var FLYFIX_SCRAPER_IMAGE flight-scraper "$sha"
+}
+
+persist_image_pins() {
+  local f="$APP_ROOT/.env"
+  if [[ ! -f "$f" ]]; then
+    # Compose auto-loads project .env. Create an empty file if the host has none.
+    if ! (umask 022; : >>"$f") 2>/dev/null; then
+      if command -v sudo >/dev/null 2>&1; then
+        sudo -n touch "$f" 2>/dev/null || true
+      fi
+    fi
+  fi
+  [[ -f "$f" ]] || {
+    log "WARN: cannot persist image pins — $f missing"
+    return 0
+  }
+  upsert_env_key "$f" FLYFIX_API_IMAGE "$FLYFIX_API_IMAGE" || true
+  upsert_env_key "$f" FLYFIX_FRONTEND_IMAGE "$FLYFIX_FRONTEND_IMAGE" || true
+  upsert_env_key "$f" FLYFIX_SCRAPER_IMAGE "$FLYFIX_SCRAPER_IMAGE" || true
+  log "pinned compose images to sha tags (not :latest)"
 }
 
 mark_changed_paths() {
@@ -121,13 +168,21 @@ mark_changed_paths() {
       frontend/*) needs_frontend=1 ;;
       backend/*) needs_api=1 ;;
       services/flight-scraper/*) needs_scraper=1 ;;
-      docker-compose.yml|docker-compose.yaml|docker-compose.build.yml)
+      docker-compose.yml|docker-compose.yaml|docker-compose.build.yml|scripts/vps/pull-main.sh|scripts/vps/ensure-flight-stack.sh)
         needs_api=1
         needs_scraper=1
         needs_frontend=1
         ;;
+      .github/workflows/ci.yml)
+        # CI-only changes do not require image recreate on the timer path.
+        ;;
       .github/workflows/*)
-        # Workflow-only changes do not require image recreate on the timer path.
+        # Ship-workflow changes should refresh Fly-Fix images.
+        if [[ -f "$path" ]] && grep -q 'Ship to VPS' "$path" 2>/dev/null; then
+          needs_api=1
+          needs_scraper=1
+          needs_frontend=1
+        fi
         ;;
     esac
   done <<<"$(git diff --name-only "$from_ref" "$to_ref" || true)"
@@ -248,7 +303,10 @@ reconcile_frontend_container() {
   local want running
   want="$(docker image inspect "${FLYFIX_FRONTEND_IMAGE:-}" --format '{{.Id}}' 2>/dev/null || true)"
   if [[ -z "$want" ]]; then
-    want="$(docker image inspect flyfix-frontend:local --format '{{.Id}}' 2>/dev/null || true)"
+    # Do not fall back to :local or :latest. Missing SHA image means we cannot
+    # safely recreate; leave the running container as-is.
+    log "flyfix-frontend wanted image not local (${FLYFIX_FRONTEND_IMAGE:-unset}) — skip recreate"
+    return 0
   fi
   running="$(docker inspect flyfix-frontend --format '{{.Image}}' 2>/dev/null || true)"
   if [[ -n "$want" && -n "$running" && "$want" != "$running" ]]; then
@@ -397,7 +455,8 @@ else
     # Keep stamp fresh for health polls even when already current.
     write_state_file "${STATE_DIR}/git-sha" "$LOCAL"
     if [[ -n "$PREV_SHA" && "$PREV_SHA" == "$LOCAL" ]]; then
-      default_images_from_sha latest
+      default_images_from_sha "$LOCAL"
+      persist_image_pins
       reconcile_frontend_container || true
       # Do not restart the X11 Hold watcher on the no-op path. That restart was
       # Sky captcha machinery and ran about once a minute while already current.
@@ -459,17 +518,16 @@ if [[ "$FLYFIX_LOCAL_BUILD" == "1" ]]; then
   _use_ghcr=0
 fi
 
+# Always pin to this commit before any compose up. GHA may already export SHA
+# tags; :latest and older SHA pins are rewritten so the timer cannot drift.
+# Persist .env only after recreate succeeds so a failed pull cannot point boot
+# compose at images that never landed.
+default_images_from_sha "$SHA"
+
 if [[ ${#refresh_args[@]} -eq 0 ]]; then
   log "no image inputs changed — skip image pull/build"
-  default_images_from_sha latest
 else
   if [[ "$_use_ghcr" == "1" ]]; then
-    # Prefer SHA-pinned tags from GHA; timer path falls back to :latest.
-    if [[ -z "${FLYFIX_API_IMAGE:-}" || -z "${FLYFIX_FRONTEND_IMAGE:-}" || -z "${FLYFIX_SCRAPER_IMAGE:-}" ]]; then
-      default_images_from_sha "$SHA"
-    else
-      export FLYFIX_API_IMAGE FLYFIX_FRONTEND_IMAGE FLYFIX_SCRAPER_IMAGE
-    fi
     if ! pull_ghcr_images "${refresh_args[@]}"; then
       # Do not remove or recreate running containers when pull fails.
       log "ERROR: GHCR pull failed; aborting before recreate (containers left running)"
@@ -541,6 +599,8 @@ if docker ps --format '{{.Names}}' | grep -qx flight-scraper; then
 fi
 
 SHA="$(git rev-parse HEAD)"
+default_images_from_sha "$SHA"
+persist_image_pins
 write_state_file "${STATE_DIR}/git-sha" "$SHA"
 write_state_file "$ROLLOUT_SHA_FILE" "$SHA"
 log "shipped $SHA (rollout-sha stamped)"

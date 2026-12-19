@@ -148,7 +148,7 @@ jobs:
             systemctl is-active flyfix-pull-main.timer >/dev/null 2>&1 \
               || sudo systemctl start flyfix-pull-main.timer || true
             sudo systemctl start --no-block flyfix-pull-main.service || true
-            echo "nudge armed; timer may pull :latest if the host can auth to GHCR"
+            echo "nudge armed; pull-main pins Fly-Fix images to the git SHA (not :latest)"
 
       - name: Wait for VPS pull (health + SSH fallback)
         env:
@@ -246,9 +246,9 @@ jobs:
 
           # shellcheck disable=SC2317
           fetch_ssh_ghcr_images_ok() {
-            # Require Fly-Fix containers to actually run GHCR images for EXPECT_SHA
-            # (or :latest). A matching /health gitSha alone can be a false green from
-            # an earlier local build while the GHA pull/recreate still failed.
+            # Require Fly-Fix containers to actually run GHCR images tagged EXPECT_SHA.
+            # :latest is not accepted — a stale local :latest can leave the frontend
+            # on an old Account UI while /health gitSha already matches.
             if [[ -z "${KEY_FILE}" ]]; then
               return 1
             fi
@@ -282,8 +282,8 @@ jobs:
                 echo "  $name still on non-GHCR image: $img" >&2
                 return 1
               fi
-              if [[ "$img" != *":${EXPECT_SHA}" && "$img" != *:latest ]]; then
-                echo "  $name image tag is not EXPECT_SHA or latest: $img" >&2
+              if [[ "$img" != *":${EXPECT_SHA}" ]]; then
+                echo "  $name image tag is not EXPECT_SHA: $img" >&2
                 return 1
               fi
               ok=$((ok + 1))
