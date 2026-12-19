@@ -15,13 +15,19 @@ def _read(rel: str) -> str:
 
 def test_compose_uses_ghcr_images_without_inline_build() -> None:
     data = yaml.safe_load(_read("docker-compose.yml"))
-    for name, needle in (
-        ("flight-scraper", "ghcr.io/ronbabaj/flight_captain-react-flight-scraper"),
-        ("flyfix-api", "ghcr.io/ronbabaj/flight_captain-react-flyfix-api"),
-        ("flyfix-frontend", "ghcr.io/ronbabaj/flight_captain-react-flyfix-frontend"),
+    # Production pull-main writes GHCR SHA tags into FLYFIX_*_IMAGE. Compose
+    # itself must interpolate those vars and fall back to *:local, never :latest.
+    for name, env_key, local_fallback in (
+        ("flight-scraper", "FLYFIX_SCRAPER_IMAGE", "flight-scraper:local"),
+        ("flyfix-api", "FLYFIX_API_IMAGE", "flyfix-api:local"),
+        ("flyfix-frontend", "FLYFIX_FRONTEND_IMAGE", "flyfix-frontend:local"),
     ):
         svc = data["services"][name]
-        assert needle in svc["image"]
+        image = svc["image"]
+        assert env_key in image
+        assert local_fallback in image
+        assert ":latest" not in image
+        assert "ghcr.io/" not in image
         assert "build" not in svc
 
     scraper = data["services"]["flight-scraper"]
@@ -129,6 +135,18 @@ def test_workflow_confirms_ghcr_containers_not_just_gitsha() -> None:
     assert "chmod +x scripts/gha_vps_ship.sh scripts/vps/pull-main.sh || true" in text
     assert "non-GHCR image" in text
     assert "gitSha + GHCR images" in text
+    assert "EXPECT_SHA or latest" not in text
+    assert ':"${EXPECT_SHA}"' in text or ':${EXPECT_SHA}' in text
+
+
+def test_pull_main_pins_sha_and_refuses_latest() -> None:
+    pull = _read("scripts/vps/pull-main.sh")
+    ensure = _read("scripts/vps/ensure-flight-stack.sh")
+    assert "default_images_from_sha latest" not in pull
+    assert "refusing to pin Fly-Fix images to :latest" in pull
+    assert "persist_image_pins" in pull
+    assert 'default_images_from_sha "$LOCAL"' in pull
+    assert "*:latest) export FLYFIX_FRONTEND_IMAGE" in ensure
 
 
 def test_cpu_cut_intervals_and_flags() -> None:

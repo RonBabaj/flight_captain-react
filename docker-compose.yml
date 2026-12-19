@@ -1,5 +1,7 @@
 # Production images are built in GitHub Actions and pulled from GHCR (see
-# docs/vps-ship.md). On the VPS after git sync:
+# docs/vps-ship.md). pull-main.sh pins FLYFIX_*_IMAGE to the checked-out git SHA
+# and writes those keys into the project .env. Do not default to :latest —
+# a stale local :latest recreates an old frontend after the 12-minute timer.
 #   FLYFIX_API_IMAGE=ghcr.io/ronbabaj/flight_captain-react-flyfix-api:<sha> \
 #   FLYFIX_FRONTEND_IMAGE=ghcr.io/ronbabaj/flight_captain-react-flyfix-frontend:<sha> \
 #   FLYFIX_SCRAPER_IMAGE=ghcr.io/ronbabaj/flight_captain-react-flight-scraper:<sha> \
@@ -14,9 +16,10 @@ services:
 
   flight-scraper:
     container_name: flight-scraper
-    # Default: GHCR image published by GitHub Actions (sha or :latest).
+    # Production: pull-main pins FLYFIX_*_IMAGE to the git SHA in .env.
+    # Fallback is *:local (never :latest) so a bare compose up cannot revive a stale GHCR latest.
     # Local rebuild: use docker-compose.build.yml.
-    image: ${FLYFIX_SCRAPER_IMAGE:-ghcr.io/ronbabaj/flight_captain-react-flight-scraper:latest}
+    image: ${FLYFIX_SCRAPER_IMAGE:-flight-scraper:local}
     restart: unless-stopped
     env_file:
       - ./backend/.env
@@ -109,7 +112,7 @@ services:
 
   flyfix-api:
     container_name: flyfix-api
-    image: ${FLYFIX_API_IMAGE:-ghcr.io/ronbabaj/flight_captain-react-flyfix-api:latest}
+    image: ${FLYFIX_API_IMAGE:-flyfix-api:local}
     restart: unless-stopped
     env_file:
       - ./backend/.env
@@ -134,7 +137,7 @@ services:
 
   flyfix-frontend:
     container_name: flyfix-frontend
-    image: ${FLYFIX_FRONTEND_IMAGE:-ghcr.io/ronbabaj/flight_captain-react-flyfix-frontend:latest}
+    image: ${FLYFIX_FRONTEND_IMAGE:-flyfix-frontend:local}
     restart: unless-stopped
     networks:
       - proxy
